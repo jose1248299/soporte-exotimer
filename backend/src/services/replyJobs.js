@@ -5,7 +5,9 @@ const outbox = require("./whatsappOutbox");
 const startListAccess = require("./startListWhatsappAccess");
 const { WINDOW_MS } = require("./whatsappOutbox");
 
-function createReplyJobs({ db = prisma, processReply, now = () => new Date() } = {}) {
+function createReplyJobs({ db = prisma, processReply, now = () => new Date(), delivery = outbox,
+  concurrency = Number(process.env.SUPPORT_REPLY_CONCURRENCY || (process.env.SUPPORT_REASONING_ENGINE === 'agents_api' ? 3 : 1)) } = {}) {
+  const workers = Number.isInteger(concurrency) ? Math.max(1, Math.min(4, concurrency)) : 1;
   let busy = false;
   let lastRecovery = 0;
 
@@ -56,13 +58,14 @@ function createReplyJobs({ db = prisma, processReply, now = () => new Date() } =
       await processReply(job.conversationId);
       // New messages arriving during the reply keep their newer revision and debounce deadline.
       await db.conversationReplyJob.deleteMany({ where: { ...leaseWhere, revision: job.revision } });
-    } catch {
+    } catch (error) {
+      const failure = require('./supportAgentsApi').safeError(error);
       await db.conversationReplyJob.updateMany({ where: { ...leaseWhere, revision: job.revision }, data: {
         attempts: { increment: 1 }, state: job.attempts >= 4 ? "FAILED" : "PENDING",
         dueAt: new Date(now().getTime() + Math.min(300000, 30000 * (job.attempts + 1))),
-        lastError: "No se pudo completar la respuesta; revisar acciones y conectividad.",
+        lastError: failure.message,
       } });
-      console.error("Respuesta pendiente no completada.", { conversationId: job.conversationId });
+      console.error("Respuesta pendiente no completada.", { conversationId: job.conversationId, code: failure.code, status: failure.status });
     } finally {
       clearInterval(heartbeat);
       await db.conversationReplyJob.updateMany({ where: leaseWhere, data: { leaseToken: null, leaseUntil: null } });
@@ -77,10 +80,14 @@ function createReplyJobs({ db = prisma, processReply, now = () => new Date() } =
         await recoverMissingJobs();
         lastRecovery = now().getTime();
       }
-      await outbox.recover();
+      await delivery.recover();
       const jobs = await db.conversationReplyJob.findMany({ where: { state: "PENDING", dueAt: { lte: now() },
-        OR: [{ leaseUntil: null }, { leaseUntil: { lte: now() } }] }, orderBy: { dueAt: "asc" }, take: 5 });
-      for (const job of jobs) await run(job);
+        OR: [{ leaseUntil: null }, { leaseUntil: { lte: now() } }] }, orderBy: { dueAt: "asc" }, take: workers });
+      // Independent conversations can progress while their per-conversation lease stays exclusive.
+      await Promise.allSettled(jobs.map(job => run(job))).then(results => {
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      });
     } finally { busy = false; }
   }
 

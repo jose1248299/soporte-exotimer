@@ -26,7 +26,8 @@ app.use("/api/exotimer/start-list", require("./routes/startListImports"));
 app.use(express.json({ limit: "2mb", verify: (req, _res, buffer) => { req.rawBody = buffer; } }));
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "soporte-exotimer" });
+  res.json({ ok: true, service: "soporte-exotimer",
+    supportEngine: require('./services/supportAgentsApi').enabled() ? 'agents_api' : 'legacy' });
 });
 
 app.get("/health/db", async (_req, res) => {
@@ -59,6 +60,7 @@ app.use((err, _req, res, _next) => {
 
 app.listen(config.port, () => {
   console.log(`Soporte Exotimer escuchando en puerto ${config.port}`);
+  console.log('Motor de soporte activo:', require('./services/supportAgentsApi').enabled() ? 'agents_api' : 'legacy');
   if (process.env.DATABASE_URL?.trim()) require("./services/replyJobs").startReplyWorker();
   if (process.env.DATABASE_URL?.trim()) require("./services/slackCorrections").startSlackCorrectionWorker();
 });

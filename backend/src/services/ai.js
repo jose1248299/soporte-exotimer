@@ -1,6 +1,7 @@
 const OpenAI = require("openai");
 const { z } = require("zod");
 const config = require("../config");
+const cloudAgents = require("./supportAgentsApi");
 const { ACTIONS, canExecuteAction, requiresConfirmation } = require("./exotimerClient");
 const {
   buildExotimerAssistantKnowledge,
@@ -241,9 +242,10 @@ async function classifyMessage({
       needsHuman: false,
     };
   }
-  if (forcedTimer && !timerCreationContext) return heuristicClassify(text, true);
+  if (forcedTimer && !timerCreationContext && !cloudAgents.enabled()) return heuristicClassify(text, true);
 
   const client = getClient();
+  if (!client && cloudAgents.enabled()) throw cloudAgents.apiError('missing_openai_api_key');
   if (!client && forcedTimer && timerCreationContext) {
     return {
       ...fallbackClassification,
@@ -269,7 +271,7 @@ async function classifyMessage({
     "- ATHLETE: participante que pide corregir resultados, tiempos, dorsal, chip o clasificacion.",
     "Devuelve JSON estricto con: userType, confidence, intent, summary, action, actionInput, needsHuman, remainingRequests. remainingRequests enumera solicitudes que seguiran pendientes DESPUES de esta unica accion si tiene exito; usa [] solo cuando esta accion complete todo el reclamo.",
     "Acciones disponibles:",
-    ...Object.entries(ACTIONS).map(
+    ...Object.entries(ACTIONS).filter(([name]) => cloudAgents.enabled() || !name.startsWith('EXOTIMER_RECOVER_')).map(
       ([name, meta]) =>
         `- ${name}: ${meta.description}. Roles: ${meta.roles.join(", ")}. Riesgo: ${meta.risk}.`
     ),
@@ -399,7 +401,22 @@ async function classifyMessage({
     ],
   };
   let result;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let agentAudit;
+  if (cloudAgents.enabled()) {
+    const investigated = await cloudAgents.classify({ request,
+      context: { text, history, previousClassification, forcedTimer, trustedSystemUser },
+      schema: { type: 'object', properties: {
+        userType: { type: 'string', enum: ['SYSTEM_USER', 'TIMER', 'BUYER', 'ORGANIZER', 'ATHLETE', 'UNKNOWN'] },
+        confidence: { type: 'number' }, intent: { type: 'string' }, summary: { type: 'string' },
+        action: { anyOf: [{ type: 'string', enum: actionNames }, { type: 'null' }] },
+        actionInput: { type: 'object', additionalProperties: true }, needsHuman: { type: 'boolean' },
+        remainingRequests: { type: 'array', items: { type: 'string' } },
+      }, required: ['userType', 'confidence', 'intent', 'summary', 'action', 'actionInput', 'needsHuman', 'remainingRequests'], additionalProperties: false },
+    });
+    result = classificationSchema.safeParse(investigated.decision);
+    agentAudit = investigated.audit;
+  }
+  for (let attempt = 0; !cloudAgents.enabled() && attempt < 2; attempt++) {
     const completion = await client.chat.completions.create(request);
     const content = completion.choices[0]?.message?.content;
     let parsed = null;
@@ -413,6 +430,19 @@ async function classifyMessage({
   if (!result?.success) throw new Error("La IA no devolvio una decision valida; el mensaje queda pendiente para reintentar.");
 
   const data = result.data;
+  if (agentAudit) data.agentAudit = agentAudit;
+  // Model assertions are not administrator approval. Explicit Timer plan confirmation is handled above.
+  if (agentAudit && !trustedSystemUser) delete data.actionInput.confirmed;
+  if (!trustedSystemUser && data.userType === 'SYSTEM_USER') {
+    data.userType = forcedTimer ? 'TIMER' : 'ATHLETE';
+    data.action = null;
+    data.needsHuman = true;
+  }
+  if (!forcedTimer && !trustedSystemUser && data.userType === 'TIMER') {
+    data.userType = 'ATHLETE';
+    data.action = null;
+    data.needsHuman = true;
+  }
   if (data.action && !canExecuteAction(data.userType, data.action)) {
     data.action = null;
     data.actionInput = {};
@@ -475,6 +505,7 @@ async function composeReply({
   channel = "WHATSAPP",
 }) {
   const client = getClient();
+  if (!client && cloudAgents.enabled()) throw cloudAgents.apiError('missing_openai_api_key');
   if (!client) return fallbackReply(userType);
 
   const status = actionResult
@@ -491,7 +522,7 @@ async function composeReply({
         ? buildTimerAssistantKnowledge()
         : "";
 
-  const completion = await client.chat.completions.create({
+  const replyRequest = {
     model: config.openai.model,
     temperature: 0.3,
     messages: [
@@ -546,7 +577,11 @@ async function composeReply({
         }),
       },
     ],
-  });
+  };
+  const completion = cloudAgents.enabled()
+    ? await cloudAgents.compose(replyRequest)
+    : await client.chat.completions.create(replyRequest);
+  if (completion.agentAudit && classification?.agentAudit) classification.agentAudit.reply = completion.agentAudit;
 
   return completion.choices[0]?.message?.content?.trim() || fallbackReply(userType);
 }

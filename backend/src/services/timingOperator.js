@@ -66,6 +66,8 @@ function createOperatorSession(input, dependencies = {}) {
   const scoped = record => record.conversationId === input.conversationId && record.input?.actorId === scope.actorId
     && record.input?.competitionId === scope.competitionId && record.input?.organizationId === scope.organizationId;
   async function inspect({ dorsal, offset = 0, configuration_only = false, config_id } = {}) {
+    const maxBytes = require('./supportAgentsApi').enabled() ? 115000 : 145000;
+    const tooLarge = value => Buffer.byteLength(JSON.stringify(value), 'utf8') > maxBytes;
     if (dorsal != null && (!Number.isSafeInteger(dorsal) || dorsal < 1)) throw new Error('Dorsal inválido.');
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Página inválida.');
     if (config_id != null && (!Number.isSafeInteger(config_id) || config_id < 1)) throw new Error('Configuración inválida.');
@@ -83,12 +85,12 @@ function createOperatorSession(input, dependencies = {}) {
     } else if (dorsal == null) {
       // Keep every configuration field, but shrink the participant page to fit.
       // The cursor points at the first omitted row so subsequent reads lose none.
-      while ((data.participants || []).length > 1 && JSON.stringify(data).length > 145000) {
+      while ((data.participants || []).length > 1 && tooLarge(data)) {
         data.participants.pop();
         data.next_offset = offset + data.participants.length;
       }
     }
-    if (JSON.stringify(data).length > 145000) return {
+    if (tooLarge(data)) return {
       competition_id: actor.competitionId,
       error: 'Contexto demasiado extenso. Consulta configuration_only=true para configuración y config_id para una distancia concreta; consulta dorsal para participantes.',
       available_configs: (data.configs || []).map(row => ({ id: row.id, event_id: row.event_id })),
@@ -237,6 +239,34 @@ async function runOperator(input, dependencies = {}) {
   const messages = [{ role: 'system', content: SYSTEM },
     ...(input.history || []).slice(-12).map(m => ({ role: m.direction === 'OUTBOUND' ? 'assistant' : 'user', content: m.content || '' })),
     { role: 'user', content: `Competición actual ${session.actor.competitionId}. Solicitud actual:\n${input.text}` }];
+  const cloud = require('./supportAgentsApi');
+  if (cloud.enabled() && !dependencies.client) {
+    let result;
+    try {
+      result = await (dependencies.runAgent || cloud.runAgent)({
+        instructions: SYSTEM + '\nLos argumentos changes deben enviarse como una cadena JSON que represente el objeto de cambios.',
+        input: JSON.stringify(messages.slice(1)),
+        tools: TOOLS.map(t => ({ type: 'function', ...t.function, parameters: {
+          ...t.function.parameters, properties: { ...t.function.parameters.properties,
+            ...(t.function.name === 'change' ? { changes: { type: 'string' } } : {}) },
+        } })),
+        handleTool: async (name, args) => {
+          requireOperator();
+          if (name === 'clarify') { const question = String(args.question || '').slice(0, 1500); session.reports.push(`Pendiente: ${question}`); return { clarification: question }; }
+          if (name === 'inspect') return session.inspect(args);
+          if (name === 'change') return session.propose({ ...args, changes: JSON.parse(args.changes) });
+          if (name === 'operation_status') {
+            const value = await session.status(args.proposal_id, args.retry === true && /reintent|reanuda|continu|confirmo propuesta/i.test(input.text));
+            session.reports.push(value.reply); return value;
+          }
+          if (name === 'import_list') return require('./timingOperatorImports').operate(session, args, input);
+          throw new Error('Herramienta no disponible.');
+        },
+      });
+    } catch (error) { session.reports.push(`No se completo el resto de la solicitud: ${cloud.safeError(error).message}`); }
+    return { reply: session.reports.length ? session.reports.join('\n\n') : result?.text || 'No se completo la solicitud.',
+      agentAudit: result ? { provider: 'agents_api', sessionId: result.sessionId, trace: result.trace, usage: result.usage } : undefined };
+  }
   let answer = '', stopped = false;
   for (let turn = 0; turn < 12; turn++) {
     let completion;
@@ -276,7 +306,7 @@ async function runOperatorReply({ conversation, triggerMessage, pendingInboundMe
   catch (error) { result = { reply: safeError(error) }; }
   if (sendReply) await prisma.$transaction(async tx => {
     await tx.message.create({ data: { conversationId: conversation.id, competitionId: triggerMessage.competitionId,
-      direction: 'OUTBOUND', phone: conversation.phone, content: result.reply, timestamp: new Date(), aiMetadata: { operator: true } } });
+      direction: 'OUTBOUND', phone: conversation.phone, content: result.reply, timestamp: new Date(), aiMetadata: { operator: true, ...(result.agentAudit ? { agentAudit: result.agentAudit } : {}) } } });
     if (!replay) for (const message of pendingInboundMessages) {
       const { operatorAuthorization: _credential, ...safePayload } = message.rawPayload || {};
       await tx.message.update({ where: { id: message.id }, data: { rawPayload: safePayload,

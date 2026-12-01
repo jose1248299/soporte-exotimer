@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createReplyJobs } = require("./replyJobs");
 
-function fixture({ age = 1000, processReply } = {}) {
+function fixture({ age = 1000, processReply, concurrency = 1 } = {}) {
   const rows = new Map();
   let time = new Date("2026-10-09T12:00:00Z");
   let replies = 0;
@@ -15,6 +15,7 @@ function fixture({ age = 1000, processReply } = {}) {
     conversation: { findUnique: async () => ({ channel: "WHATSAPP" }) },
     message: { findFirst: async () => ({ timestamp: new Date(time - age) }) },
     conversationReplyJob: {
+      findMany: async ({ where, take }) => [...rows.values()].filter(row => matches(row, where)).slice(0, take).map(row => ({ ...row })),
       upsert: async ({ where, create, update }) => {
         let row = rows.get(where.conversationId);
         if (!row) row = { revision: 1, state: "PENDING", attempts: 0, leaseUntil: null, ...create };
@@ -33,7 +34,7 @@ function fixture({ age = 1000, processReply } = {}) {
       },
     },
   };
-  const options = { db, now: () => time, processReply: async id => { replies++; await processReply?.(id); } };
+  const options = { db, now: () => time, concurrency, delivery: { recover: async () => {} }, processReply: async id => { replies++; await processReply?.(id); } };
   return { rows, jobs: createReplyJobs(options), restart: () => createReplyJobs(options),
     advance: () => { time = new Date(time.getTime() + 10000); }, replies: () => replies };
 }
@@ -84,4 +85,28 @@ test("reply failure persists backoff and releases the lease for recovery", async
   assert.equal(f.rows.get(1).attempts, 1);
   assert.equal(f.rows.get(1).state, "PENDING");
   assert.equal(f.rows.get(1).leaseUntil, null);
+});
+
+test('tick runs only the configured number of distinct conversations concurrently', async () => {
+  let release;
+  const barrier = new Promise(resolve => { release = resolve; });
+  const f = fixture({ concurrency: 2, processReply: () => barrier });
+  for (const id of [1, 2, 3]) await f.jobs.enqueue(id);
+  f.advance();
+  const running = f.jobs.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.replies(), 2);
+  await f.jobs.tick();
+  assert.equal(f.replies(), 2);
+  release(); await running;
+  assert.equal(f.rows.size, 1);
+  await f.jobs.tick(); assert.equal(f.replies(), 3); assert.equal(f.rows.size, 0);
+});
+
+test('concurrency is capped and legacy default remains serial', async () => {
+  for (const [concurrency, expected] of [[1, 1], [99, 4], [NaN, 1]]) {
+    const f = fixture({ concurrency });
+    for (const id of [1, 2, 3, 4, 5]) await f.jobs.enqueue(id);
+    f.advance(); await f.jobs.tick(); assert.equal(f.replies(), expected);
+  }
 });

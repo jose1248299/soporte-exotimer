@@ -113,6 +113,15 @@ const ACTIONS = {
     risk: SAFE_WRITE,
     description: "Actualiza el numero de dorsal de un participante en un resultado.",
   },
+  EXOTIMER_RECOVER_RESULT_BIB_CHIP: {
+    roles: ["ATHLETE", "TIMER"],
+    risk: SAFE_WRITE,
+    description: "Recupera un resultado existente SIN dorsal ni chip desde inscripcion, identidad, foto del dorsal y lecturas reales. Requiere competitionId,resultId,registrationId,newDorsal,athleteName; no crea participantes ni raws.",
+  },
+  EXOTIMER_RECOVER_MISSING_RESULT: {
+    roles: ["ATHLETE", "TIMER"], risk: SAFE_WRITE,
+    description: "Restaura resultado ausente desde inscripcion existente y lecturas reales de salida/meta. Requiere competitionId,registrationId,newDorsal,athleteName. Verifica identidad, foto de dorsal y ausencia de duplicados; no inventa participante, pagos ni raws.",
+  },
   EXOTIMER_UPDATE_RESULT_EVENT_CATEGORY: {
     roles: ["ATHLETE", "TIMER"],
     risk: SAFE_WRITE,
@@ -5664,6 +5673,10 @@ const HANDLERS = {
   EXOTIMER_CREATE_RESULT_CORRECTION_CASE: createResultCorrectionCase,
   EXOTIMER_UPDATE_RESULT_PARTICIPANT_DATA: updateResultParticipantData,
   EXOTIMER_UPDATE_RESULT_DORSAL: updateResultDorsal,
+  EXOTIMER_RECOVER_RESULT_BIB_CHIP: input => require('./supportRecoveryLock').withRecoveryLock(input,
+    db => require('./recoverResultAssignment').recoverResultAssignment(input, { db })),
+  EXOTIMER_RECOVER_MISSING_RESULT: input => require('./supportRecoveryLock').withRecoveryLock(input,
+    db => require('./recoverResultAssignment').recoverMissingResult(input, { db })),
   EXOTIMER_UPDATE_RESULT_EVENT_CATEGORY: updateResultEventCategory,
   EXOTIMER_VALIDATE_PRE_RACE: validatePreRace,
   EXOTIMER_GET_RAWS: getRaws,
@@ -5680,6 +5693,9 @@ const HANDLERS = {
 };
 
 async function executeAction(userType, actionName, input = {}, options = {}) {
+  if (actionName.startsWith('EXOTIMER_RECOVER_') && !require('./supportAgentsApi').enabled()) {
+    throw new Error('Recuperacion avanzada no habilitada.');
+  }
   if (!options.allowByPolicy) {
     assertCanExecute(userType, actionName);
   } else if (!ACTIONS[actionName]) {

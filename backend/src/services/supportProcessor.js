@@ -256,6 +256,8 @@ function actionIdempotencyKey(actionName, input = {}) {
 }
 
 const IDEMPOTENT_ACTIONS = new Set([
+  "EXOTIMER_RECOVER_RESULT_BIB_CHIP",
+  "EXOTIMER_RECOVER_MISSING_RESULT",
   "EXOTIMER_CREATE_RESULT_CORRECTION_CASE",
   "EXOTIMER_VALIDATE_PAYMENT_EVIDENCE",
   "EXOTIMER_UPDATE_INSCRIPTION_EMAIL",
@@ -582,6 +584,12 @@ function hasMinimumCorrectionContext(input = {}) {
 
 function missingFieldsForAction(actionName, input = {}) {
   const missing = [];
+  if (actionName === 'EXOTIMER_RECOVER_RESULT_BIB_CHIP') {
+    return ['competitionId', 'resultId', 'registrationId', 'newDorsal', 'athleteName'].filter(key => !input[key]);
+  }
+  if (actionName === 'EXOTIMER_RECOVER_MISSING_RESULT') {
+    return ['competitionId', 'registrationId', 'newDorsal', 'athleteName'].filter(key => !input[key]);
+  }
   const hasCompetition = Boolean(input.competitionId || input.competition_id || input.competition);
   const hasCompetitionName = Boolean(input.competitionName || input.name || input.query);
   const resultUpdateActions = [
@@ -1448,7 +1456,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       !/INSCRIPTION|PAYMENT/.test(classification.action || "")) {
     try {
       resultContext = await loadAthleteResultContext(athleteInput);
-      if (!isVideoFinishEvidence(athleteInput)) {
+      if (!isVideoFinishEvidence(athleteInput) && classification.agentAudit?.provider !== 'agents_api') {
         const reviewed = await classifyMessage({ text: processableText, forcedTimer: false,
           previousClassification: classification, previousUserType: userType, conversationStatus: conversation.status,
           history, channel: conversation.channel, actionHistory, resultContext });
@@ -1539,7 +1547,8 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
   let actionResult = null;
   let actionError = null;
   let actionPending = null;
-  let contextActionResult = { ...(contextResolution.contextActionResult || {}), resultContext, actionHistory };
+  let contextActionResult = { ...(contextResolution.contextActionResult || {}), resultContext, actionHistory,
+    ...(classification.agentAudit ? { agentResearch: classification.agentAudit.observations } : {}) };
   let contextActionError = contextResolution.contextActionError;
 
   try {
@@ -1771,6 +1780,12 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
           });
         }
       } catch (error) {
+        if (['RECOVERY_BUSY', 'RECOVERY_PUBLICATION_PENDING'].includes(error.code)) {
+          await prisma.supportAction.update({ where: { id: action.id },
+            data: { status: 'SKIPPED', error: `${error.code}: reintento de verificacion en cola.`,
+              ...(error.recoveryCheckpoint ? { output: error.recoveryCheckpoint } : {}) } });
+          throw error;
+        }
         actionError = error.message;
         await prisma.supportAction.update({
           where: { id: action.id },
@@ -1840,7 +1855,9 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
   const verifiedMutation = !actionError && !actionPending && actionResult?.verification &&
     (classification.action === "EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION"
       ? actionResult.verification.verified
-      : /^EXOTIMER_UPDATE_RESULT_/.test(classification.action || ""));
+      : /^EXOTIMER_UPDATE_RESULT_/.test(classification.action || "") ||
+        (['EXOTIMER_RECOVER_RESULT_BIB_CHIP', 'EXOTIMER_RECOVER_MISSING_RESULT'].includes(classification.action) &&
+          actionResult.verification.verified === true && actionResult.verification.publicVerified === true));
   if ((verifiedMutation && Array.isArray(classification.remainingRequests) && classification.remainingRequests.length === 0) ||
       requestedChangeAlreadySatisfied(classification, resultContext, actionHistory)) {
     await prisma.conversation.update({ where: { id: conversationId }, data: { status: "RESOLVED" } });

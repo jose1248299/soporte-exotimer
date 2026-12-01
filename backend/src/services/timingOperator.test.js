@@ -67,6 +67,22 @@ test('oversized configuration asks for scoped inspection and rejects foreign con
   await assert.rejects(s.inspect({config_id:999}),/no pertenece/);
 }));
 
+test('cloud inspection measures UTF-8 bytes and offers scoped reads below the transport limit', async t => {
+  const previous = process.env.SUPPORT_REASONING_ENGINE;
+  process.env.SUPPORT_REASONING_ENGINE = 'agents_api';
+  t.after(() => { if (previous === undefined) delete process.env.SUPPORT_REASONING_ENGINE; else process.env.SUPPORT_REASONING_ENGINE = previous; });
+  await withOperatorAuthorization(actor(), async () => {
+    const h = harness();
+    const request = async () => ({ competition_id: 634, configs: [7, 8].map(id => ({ id, data: '\u00e9'.repeat(32000) })), participants: [] });
+    const session = createOperatorSession(h.input, { prisma: h.db, request });
+    const index = await session.inspect({ configuration_only: true });
+    assert.equal(index.available_configs.length, 2);
+    const page = await session.inspect({ configuration_only: true, config_id: 7 });
+    assert.equal(page.configs[0].data.length, 32000);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 120000);
+  });
+});
+
 test('operator envelope binds user and competition, rejects tampering and expiration',()=>{
   const value=actor(), envelope=seal(value), scope={competitionId:634,userId:value.userId,secret:'test-key'};
   assert.deepEqual(openAuthorization(envelope,scope),value);
@@ -125,6 +141,44 @@ test('chat reports actual receipt, not invented model success prose',async()=>wi
   const result=await runOperator(h.input,{prisma:h.db,request:h.request,client});
   assert.match(result.reply,/pendiente/);assert.doesNotMatch(result.reply,/todo terminado/);
 }));
+
+test('cloud operator keeps durable proposals and ignores invented success prose', async t => {
+  const config = require('../config'), previousKey = config.openai.apiKey, previousEngine = process.env.SUPPORT_REASONING_ENGINE;
+  config.openai.apiKey = 'test-key'; process.env.SUPPORT_REASONING_ENGINE = 'agents_api';
+  t.after(() => { config.openai.apiKey = previousKey;
+    if (previousEngine === undefined) delete process.env.SUPPORT_REASONING_ENGINE; else process.env.SUPPORT_REASONING_ENGINE = previousEngine; });
+  await withOperatorAuthorization(actor(), async () => {
+    const h = harness();
+    const result = await runOperator(h.input, { prisma: h.db, request: h.request, runAgent: async ({ tools, handleTool }) => {
+      assert.equal(tools.find(x => x.name === 'change').parameters.properties.changes.type, 'string');
+      await handleTool('inspect', { dorsal: 18 });
+      await handleTool('change', { ...change, changes: JSON.stringify(change.changes) });
+      await handleTool('change', { ...change, changes: JSON.stringify(change.changes) });
+      return { text: 'Publicado y todo terminado', sessionId: 'sess_test', trace: [] };
+    } });
+    assert.match(result.reply, /pendiente/); assert.doesNotMatch(result.reply, /todo terminado/);
+    assert.equal(h.calls.filter(c => c.path.endsWith('/apply')).length, 1);
+    assert.equal(result.agentAudit.provider, 'agents_api');
+  });
+});
+
+test('cloud operator cannot self-confirm a podium change', async t => {
+  const config = require('../config'), previousKey = config.openai.apiKey, previousEngine = process.env.SUPPORT_REASONING_ENGINE;
+  config.openai.apiKey = 'test-key'; process.env.SUPPORT_REASONING_ENGINE = 'agents_api';
+  t.after(() => { config.openai.apiKey = previousKey;
+    if (previousEngine === undefined) delete process.env.SUPPORT_REASONING_ENGINE; else process.env.SUPPORT_REASONING_ENGINE = previousEngine; });
+  await withOperatorAuthorization(actor(), async () => {
+    const h = harness({ podium: true });
+    const result = await runOperator(h.input, { prisma: h.db, request: h.request, runAgent: async ({ handleTool }) => {
+      await handleTool('inspect', { dorsal: 18 });
+      const proposal = await handleTool('change', { ...change, confirmed: true, changes: JSON.stringify(change.changes) });
+      assert.equal(proposal.requires_confirmation, true);
+      return { text: 'Todo aplicado', trace: [] };
+    } });
+    assert.equal(h.calls.filter(c => c.path.endsWith('/apply')).length, 0);
+    assert.match(result.reply, /propuesta/i); assert.doesNotMatch(result.reply, /Todo aplicado/);
+  });
+});
 
 test('operator HTTP credentials cannot fall back to service account or caller supplied headers',async t=>{
   const axios=require('axios'),config=require('../config');
