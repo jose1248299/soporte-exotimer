@@ -6,6 +6,19 @@ Version estabilizada para despliegue autorizado el 30 de noviembre de 2026.
 El valor por defecto sigue siendo legacy para permitir una activacion explicita.
 Una prueba historica aprobada no autoriza por si sola un despliegue.
 
+### Produccion verificada
+
+- Activado el 30 de noviembre de 2026 a las 20:02 (America/Lima).
+- Codigo `ba4de44`, deployment `38371921-ab9d-459b-9bd1-554ac201f6de` en DigitalOcean.
+- `SUPPORT_REASONING_ENGINE=agents_api`; `/health` confirma el motor nuevo,
+  `/health/db` devuelve connected y `/api/conversations` sin token devuelve 401.
+- Prueba real del flujo desplegado: entrada de administrador 4770, respuesta 4771.
+  Clasificacion y redaccion registran provider agents_api. Intent message_delivery_test,
+  sin accion de dominio ni intervencion humana. Outbox DELIVERED, un solo intento.
+  Investigacion 15526 ms y redaccion 5491 ms. El trabajo termino y se libero la cola.
+- No se reprocesaron reclamos historicos ni se reactivaron automatizaciones.
+  Cuatro trabajos FAILED anteriores siguen pendientes; este despliegue no los reenvia.
+
 ### Verificacion del 30 de noviembre de 2026
 
 - 213 tests automatizados aprobados en una copia exacta del indice de release,
@@ -64,7 +77,8 @@ No se ha hecho una prueba de carga ni escrituras reales de todos los roles.
 Las verificaciones de publicacion de las escrituras simuladas usan
 respuestas del resultado historico recuperado, no una nueva escritura publicada.
 No se han enviado mensajes a atletas ni cambiado sus resultados en estas pruebas.
-El unico envio real fue la prueba autorizada al administrador descrita arriba.
+Los unicos envios de prueba reales fueron al administrador autorizado, incluidos
+el canary previo y la comprobacion completa posterior al despliegue descrita arriba.
 
 ## Arquitectura
 
