@@ -36,6 +36,16 @@ API cero. Tampoco convierte cuotas ChatGPT en capacidad ilimitada o entrega gara
 
 ### Continuidad por conversacion
 
+Activada el 9 de diciembre de 2026 a las 10:03:52 de Peru, codigo `54a6cd1`,
+despliegue `4cd93efe-d784-488d-84d7-fcd4be56e388` (Success Live).
+Comprobaciones: `/health` HTTP 200 con `conversationMode=persistent`, `/health/db`
+HTTP 200 conectado y migracion aplicada. La version de release paso 242 pruebas
+de servicios y 10 pruebas del piloto (una de fixtures locales omitida en el worktree).
+Cinco casos historicos pasaron dentro del mismo chat Cloud, sin API operativa,
+escrituras de resultados ni WhatsApp. Informe local: persistent-evaluation-1796828254261.json.
+La entrega de dos mensajes nuevos de WhatsApp en el mismo chat requiere comprobar
+los acuses reales; no se infiere del chequeo de salud ni de los recibos simulados.
+
 La evolucion del 9 de diciembre agrega `SUPPORT_CODEX_PERSISTENT_THREADS=true`.
 Requiere la migracion `20261209160000_codex_conversation_sessions`; con la variable
 omitida o false conserva el comportamiento anterior. `/health` informa
