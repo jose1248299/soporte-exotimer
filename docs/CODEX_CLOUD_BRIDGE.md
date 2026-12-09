@@ -2,10 +2,12 @@
 
 ## Estado y alcance
 
-Adaptador y vault implementados; despliegue en preparacion. El backend mantiene
-el motor configurado anteriormente mientras no se cambie SUPPORT_REASONING_ENGINE.
-La autorizacion del administrador incluye reemplazo y acciones reales, pero no se
-debe activar hasta verificar autenticacion persistente y una prueba de extremo a extremo.
+Adaptador y vault desplegados el 8 de diciembre de 2026 (Peru), commit f71b960.
+Activacion general verificada el 9 de diciembre de 2026 (Peru): el endpoint publico
+confirma supportEngine=codex_cloud y rollout=all, y /health/db indica connected.
+Se retiro exclusivamente SUPPORT_CODEX_CANARY_PHONE tras comprobar el canary.
+Despliegue general: db184a0f-9352-43f6-8eb1-6ac4586147ac, estado Success Live.
+Las acciones reales conservan sus permisos, validaciones y ejecutores existentes.
 
 Flujo: webhook Meta -> ConversationReplyJob -> worker dedicado -> Codex Cloud ->
 herramientas de lectura del backend -> decision validada -> ejecutores existentes ->
@@ -98,8 +100,23 @@ de cierre sin respuesta: en una iteracion el agente proponia el cierre correcto
 sin mensaje pero con la etiqueta CONFIRM_PUBLISHED. No se relajo el evaluador.
 Estos fallos no produjeron escrituras reales ni mensajes a participantes.
 
-El endpoint /health productivo respondio HTTP 200 con supportEngine=legacy:
-no se realizo despliegue, cambio del motor ni mutacion de resultados.
+El release aislado paso 232/232 pruebas (las 3 pruebas adicionales del worktree
+original pertenecen a cambios ajenos que no se publicaron). La conexion real y el
+contrato de clasificacion/redaccion pasaron usando el vault sin mutaciones operativas.
+El despliegue 225deaed-3b9d-45b1-b9bb-79842c2db065 arranco con codex_cloud y
+/health respondio HTTP 200 con rollout=canary. La prueba del administrador entro
+como mensaje 5458; la respuesta 5459 tiene clasificacion y redaccion codex_cloud,
+action=null y acuse DELIVERED a las 23:06:14 del 8 de diciembre (Peru), sin READ.
+Respondio solo con un saludo. Esta prueba verifica el circuito de mensajeria, no
+una escritura real de resultados ni el rendimiento bajo carga. Tras comprobarla
+se habilitaron todos los casos en el despliegue general del 9 de diciembre.
+No se modificaron resultados ni se enviaron mensajes a participantes como prueba.
+Al cierre se encontraron 10 trabajos FAILED previos a la activacion general,
+sin leases activos: cuatro por falta de saldo API, dos por usage_limit_exceeded
+y cuatro con errores genericos anteriores. No se relanzaron ni cerraron casos:
+requieren conciliacion de hilos, acciones y entregas antes de cualquier reintento.
+La primera actualizacion de spec reutilizo codigo anterior; fue necesaria una
+compilacion explicita del ultimo commit para activar el adaptador.
 
 `npm test` cubre contratos, permisos, cola, idempotencia, verificacion, outbox y puente.
 `node backend/src/scripts/evaluateCodexCloudBridge.js --allow-cloud` usa los cinco casos
