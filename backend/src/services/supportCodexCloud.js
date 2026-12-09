@@ -59,20 +59,22 @@ async function validateConfiguration() {
   if (auth.auth_mode !== 'chatgpt' || !auth.tokens?.refresh_token) throw fail('codex_managed_auth_required');
 }
 
-function cliArguments({ environmentId, sessionId }) {
+function cliArguments({ environmentId, sessionId, images = [] }) {
   if (!/^[\w~-]+$/.test(environmentId || '')) throw fail('codex_environment_missing');
   if (sessionId && !/^[a-f0-9-]{36}$/i.test(sessionId)) throw fail('codex_session_invalid');
+  if (!Array.isArray(images) || images.length > 24 || images.some(file => typeof file !== 'string' || !path.isAbsolute(file))) throw fail('codex_images_invalid');
   return ['exec', ...(sessionId ? ['resume'] : []), '--cloud', ...(!sessionId ? ['--env', environmentId] : []),
+    ...images.flatMap(file => ['--image', file]),
     '--json', '--ignore-user-config', '--skip-git-repo-check', ...(sessionId ? [sessionId] : []), '-'];
 }
 
-async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHome, signal, onSession }) {
+async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHome, signal, onSession, images }) {
   if (signal?.aborted) throw fail('codex_auth_lease_lost');
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'support-cloud-'));
   try {
     const bin = require.resolve('@openai/codex/bin/codex.js');
     return await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [bin, ...cliArguments({ environmentId, sessionId })], {
+      const child = spawn(process.execPath, [bin, ...cliArguments({ environmentId, sessionId, images })], {
         cwd, env: childEnvironment(authHome ? { ...process.env, SUPPORT_CODEX_HOME: authHome } : process.env),
         shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
       });
@@ -165,7 +167,7 @@ async function runAgent(options = {}) {
 }
 
 async function runSession({ instructions, input, tools = [], handleTool, schema, maxCalls = 12,
-  timeoutMs = 300000, onSession, sessionId, turn = executeTurn,
+  timeoutMs = 300000, onSession, sessionId, images = [], turn = executeTurn,
   environmentId = process.env.SUPPORT_CODEX_ENV_ID, assertActive = () => {} } = {}) {
   const started = Date.now(), trace = [], seen = new Set(), usages = [];
   tools = [...tools, elapsedTool];
@@ -177,7 +179,7 @@ async function runSession({ instructions, input, tools = [], handleTool, schema,
       const remaining = timeoutMs - (Date.now() - started);
       if (remaining <= 0) throw fail('codex_deadline_exceeded');
       if (Buffer.byteLength(prompt) > 512000) throw fail('codex_input_limit');
-      const result = await turn({ prompt, environmentId, sessionId, timeoutMs: remaining, onSession });
+      const result = await turn({ prompt, environmentId, sessionId, timeoutMs: remaining, onSession, images: round === 0 ? images : [] });
       assertActive();
       if (sessionId && result.sessionId !== sessionId) throw fail('codex_session_mismatch');
       if (!sessionId) { sessionId = result.sessionId; await onSession?.(sessionId); }

@@ -31,6 +31,7 @@ app.get("/health", (_req, res) => {
     ...(process.env.SUPPORT_REASONING_ENGINE === 'codex_cloud' ? {
       rollout: process.env.SUPPORT_CODEX_CANARY_PHONE ? 'canary' : 'all',
       conversationMode: require('./services/codexConversation').enabled() ? 'persistent' : 'stateless',
+      mediaEngine: 'codex_cloud',
     } : {}) });
 });
 

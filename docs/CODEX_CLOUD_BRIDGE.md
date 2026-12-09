@@ -28,8 +28,8 @@ El adaptador usa @openai/codex **0.175.0**, fijado en package-lock.json:
 
 Incluye clasificacion/investigacion, composicion de respuestas y el razonamiento del
 operador interno. Sus propuestas siguen pasando por la autorizacion del operador.
-**No migra todavia percepcion de imagenes/PDF ni normalizacion de listados**: esas
-funciones siguen usando OpenAI API. Por tanto no afirmar reemplazo integral o coste
+Imagenes y PDF de soporte usan ahora Codex Cloud. La normalizacion de listados
+Excel/CSV sigue usando OpenAI API. Por tanto no afirmar reemplazo integral o coste
 API cero. Tampoco convierte cuotas ChatGPT en capacidad ilimitada o entrega garantizada.
 
 ## Configuracion del worker
@@ -84,7 +84,35 @@ usa cinco casos historicos anonimizados, lecturas congeladas y recibos simulados
 no modifica resultados ni envia WhatsApp. Requiere autenticacion dedicada y entorno
 aislado. El informe se guarda fuera de Git en `.codex-cloud-pilot/`.
 El mismo chat usa varios turnos internos; no elimina cuotas ni garantiza razonamiento
-identico al de un operador humano. Imagenes/PDF siguen usando OpenAI API.
+identico al de un operador humano.
+
+### Imagenes y PDF
+
+Con `SUPPORT_REASONING_ENGINE=codex_cloud`, el webhook descarga y conserva el adjunto
+en Message con `mediaAnalysis.status=PENDING`. La cola lo analiza despues de adquirir
+el lease de la conversacion, antes de investigar y responder. Ya no espera una llamada
+a OpenAI API para guardar ese mensaje. Cada analisis queda como etapa `media:ID` en
+el mismo chat persistente, con proveedor, hash, numero de paginas y sessionId.
+
+Las imagenes PNG/JPEG/WebP se adjuntan mediante `codex exec [resume] --cloud --image`.
+Los PDF se renderizan localmente, pagina por pagina, con PDF.js y canvas; todas las
+paginas se adjuntan como imagenes junto al texto extraible. Esto incluye PDF escaneados
+y no depende de OCR de otro proveedor. El renderizador corre en un proceso separado,
+sin variables de credenciales, con heap limitado y un plazo de 45 segundos. Los
+temporales privados se eliminan al terminar. No se publican URLs de los adjuntos.
+
+Limites: 20 MB de entrada, 24 paginas y 32 MB de paginas renderizadas. PDF con clave,
+ilegibles o fuera de limites quedan conservados como UNAVAILABLE con confianza cero;
+se solicita una version compatible en vez de fingir una lectura parcial. Un fallo
+de Codex queda en la cola/auditoria sin recurrir silenciosamente a OpenAI API.
+El analisis no autoriza pagos ni mutaciones: siguen vigentes los permisos y
+verificaciones de resultados. Las ramas legacy solo se usan si se selecciona ese motor.
+
+Validacion real: `evaluateCodexMedia.js --allow-cloud --output=RUTA` envia una imagen
+sintetica y un PDF escaneado de dos paginas, verifica hora de meta con milisegundos,
+duracion GPS distinta, fecha, precios y un codigo visible solo en la segunda pagina.
+Un tercer turno recupera datos de ambos adjuntos en el mismo chat, con API key vacia.
+No llama APIs operativas ni envia WhatsApp. `/health` expone `mediaEngine=codex_cloud`.
 
 Comando: `npm run start:codex-worker`.
 

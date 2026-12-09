@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { memoryStore } = require('../pilots/codexCloud/memoryStore');
 
-test('production processor resolves two requested corrections in one chat and creates exactly one outbox response', async t => {
+test('production processor analyzes pending media then resolves two corrections in one chat with one outbox response', async t => {
   const store = memoryStore();
   const stub = () => { throw Error('Unstubbed persistence'); };
   const db = { ...store.db, conversation:{findUnique:stub,update:stub}, timerContact:{findFirst:stub},
@@ -14,7 +14,8 @@ test('production processor resolves two requested corrections in one chat and cr
   Object.assign(process.env,{SUPPORT_REASONING_ENGINE:'codex_cloud',SUPPORT_CODEX_PERSISTENT_THREADS:'true',SUPPORT_CODEX_ENV_ID:'test'});
   t.after(()=>{ for (const [k,v] of Object.entries(env)) v===undefined?delete process.env[k]:process.env[k]=v; });
   const c={id:910,channel:'WHATSAPP',phone:'51999999999',userType:'TIMER',status:'OPEN'};
-  const inbound={id:80,conversationId:c.id,direction:'INBOUND',content:'Corrige los nombres de los dorsales 82 y 83.',timestamp:new Date(),createdAt:new Date(),aiMetadata:{}};
+  const inbound={id:80,conversationId:c.id,direction:'INBOUND',content:'Corrige los nombres de los dorsales 82 y 83.',timestamp:new Date(),createdAt:new Date(),aiMetadata:{},
+    contentType:'IMAGE',mediaData:Buffer.from('fixture'),mediaMimeType:'image/png',mediaAnalysis:{provider:'codex_cloud',status:'PENDING'}};
   const messages=[inbound], actions=[], calls=[], modelSessions=[];
   t.mock.method(db.conversation,'findUnique',async()=>({...c}));
   t.mock.method(db.conversation,'update',async({data})=>Object.assign(c,data));
@@ -39,6 +40,10 @@ test('production processor resolves two requested corrections in one chat and cr
     modelSessions.push(options.sessionId);return {sessionId:sid,text:JSON.stringify({toolCalls:[],finalText:text})};
   }});
   let decisions=0;
+  const mediaCall=t.mock.method(ai,'analyzeImageEvidence',async()=>{
+    const result=await invoke('media:80','evidence');
+    return {status:'COMPLETE',provider:'codex_cloud',summary:'Requested name correction',agentAudit:{sessionId:result.sessionId}};
+  });
   t.mock.method(ai,'classifyMessage',async()=>{
     const index=decisions++;
     const result=await invoke('investigate','decision');
@@ -55,7 +60,9 @@ test('production processor resolves two requested corrections in one chat and cr
   const processor=require('./supportProcessor');
   await processor.processConversationReply(c.id);
   assert.deepEqual(calls.map(c=>c.input.dorsal),['82','83']);
-  assert.deepEqual(modelSessions,[undefined,sid,sid]);
+  assert.deepEqual(modelSessions,[undefined,sid,sid,sid]);
+  assert.equal(mediaCall.mock.callCount(),1);
+  assert.equal(inbound.mediaAnalysis.status,'COMPLETE');
   assert.equal(messages.filter(m=>m.direction==='OUTBOUND').length,1);
   assert.equal(delivery.mock.callCount(),1);
   assert.equal(store.sessions.get(c.id).lastMessageId,80);

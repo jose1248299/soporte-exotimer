@@ -586,12 +586,13 @@ async function composeReply({
   return completion.choices[0]?.message?.content?.trim() || fallbackReply(userType);
 }
 
-async function analyzeImageEvidence({ buffer, mimeType, caption, conversationContext }) {
+async function analyzeImageEvidence({ buffer, mimeType, caption, conversationContext, messageId }) {
   const client = getClient();
-  if (!client || !buffer || !mimeType?.startsWith("image/")) return null;
+  const media = require('./codexMedia');
+  if ((!client && !media.usesCloud()) || !buffer || !mimeType?.startsWith("image/")) return null;
 
-  const dataUrl = `data:${mimeType};base64,${Buffer.from(buffer).toString("base64")}`;
-  const completion = await client.chat.completions.create({
+  const dataUrl = media.usesCloud() ? null : `data:${mimeType};base64,${Buffer.from(buffer).toString("base64")}`;
+  const request = {
     model: config.openai.model,
     temperature: 0.1,
     messages: [
@@ -683,7 +684,10 @@ async function analyzeImageEvidence({ buffer, mimeType, caption, conversationCon
         ],
       },
     ],
-  });
+  };
+  if (media.usesCloud()) return media.analyze({ buffer, mimeType, messageId,
+    instructions: request.messages[0].content, input: JSON.parse(request.messages[1].content[0].text) });
+  const completion = await client.chat.completions.create(request);
 
   const parsed = parseJson(completion.choices[0]?.message?.content);
   return parsed || {
@@ -701,9 +705,11 @@ async function analyzeDocumentEvidence({
   filename,
   caption,
   conversationContext,
+  messageId,
 }) {
   const client = getClient();
-  if (!client || !buffer) return null;
+  const media = require('./codexMedia');
+  if ((!client && !media.usesCloud()) || !buffer) return null;
   if (
     !String(mimeType || "").includes("pdf") &&
     !String(filename || "").toLowerCase().endsWith(".pdf")
@@ -728,6 +734,13 @@ async function analyzeDocumentEvidence({
     summary: "resumen breve del documento",
     visibleText: ["datos relevantes"],
     extracted: {
+      athleteName: null,
+      dorsal: null,
+      time: null,
+      evidenceFinishTime: null,
+      evidenceFinishDateTime: null,
+      activityStartDateTime: null,
+      gpsElapsedTime: null,
       competitionName: null,
       eventDate: null,
       startTime: null,
@@ -781,10 +794,12 @@ async function analyzeDocumentEvidence({
     },
     assumptions: [],
     warnings: [],
+    hasStrongEvidence: false,
+    evidenceSummary: "Distingue pruebas del tiempo de carrera de informacion comercial; un comprobante no acredita el pago por si solo.",
     relevance: "alta|media|baja",
     confidence: 0,
   };
-  const response = await client.responses.create({
+  const request = {
     model: config.openai.model,
     instructions:
       "Analiza reglamentos, bases y brochures de eventos deportivos para configurar Race Line. Devuelve JSON estricto. Extrae solo datos presentes o inferencias muy seguras y coloca toda inferencia en assumptions. Las modalidades competitivas son eventos; los segmentos internos de una prueba no son tickets. Un ticket es una opcion de compra: si OPEN y PRO comparten exactamente precio, moneda, vigencia, cupo, teamSize y condiciones, devuelve un solo ticket por evento/distancia con todas sus categoryNames; separalos solo si cambia una condicion comercial. Conserva exactamente las categorias descritas y no inventes combinaciones simetricas ausentes. Conserva tickets solo con precios numericos reales, vigencia, datos bancarios, sede y reglas operativas. No inventes organizador, precio, cuenta ni categoria.",
@@ -803,14 +818,17 @@ async function analyzeDocumentEvidence({
           {
             type: "input_file",
             filename: filename || "bases-evento.pdf",
-            file_data: `data:${mimeType || "application/pdf"};base64,${Buffer.from(
+            file_data: media.usesCloud() ? undefined : `data:${mimeType || "application/pdf"};base64,${Buffer.from(
               buffer
             ).toString("base64")}`,
           },
         ],
       },
     ],
-  });
+  };
+  if (media.usesCloud()) return media.analyze({ buffer, mimeType, filename, messageId,
+    instructions: request.instructions, input: JSON.parse(request.input[0].content[0].text) });
+  const response = await client.responses.create(request);
 
   const parsed = parseJson(response.output_text);
   return (

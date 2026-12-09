@@ -1302,6 +1302,7 @@ async function findPendingInboundMessages(conversationId) {
   });
 
   const candidates = await prisma.message.findMany({
+    omit: { mediaData: true },
     where: {
       conversationId,
       direction: "INBOUND",
@@ -1396,7 +1397,17 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       () => runConversationReplyWithContext(conversationId, { replay, preview, sendReply }));
   }
 
+  const triggerMessage = pendingInboundMessages[pendingInboundMessages.length - 1];
+  const cloudFlow = cloudConversation.current();
+  if (cloudFlow && cloudFlow.messageId !== triggerMessage.id) throw Object.assign(new Error('El lote cambio antes de iniciar; reintentar.'), { code: 'codex_batch_changed' });
+  // Media belongs to the same durable conversation, not a separate webhook-time model call.
+  if (!preview) await require('./codexMedia').analyzePending(pendingInboundMessages, {
+    db: prisma, analyzeImageEvidence, analyzeDocumentEvidence,
+    conversationContext: { previousUserType: conversation.userType, previousClassification: conversation.classification },
+  });
+
   const recentMessages = await prisma.message.findMany({
+    omit: { mediaData: true },
     where: { conversationId: conversation.id },
     orderBy: { timestamp: "desc" },
     take: 60,
@@ -1405,9 +1416,6 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
     where: { conversationId }, orderBy: { id: "desc" }, take: 30,
   })).reverse().map(compactAction);
   const history = recentMessages.filter(message => !startListAccess.isStartListMessage(message)).reverse().map(compactMessage);
-  const triggerMessage = pendingInboundMessages[pendingInboundMessages.length - 1];
-  const cloudFlow = cloudConversation.current();
-  if (cloudFlow && cloudFlow.messageId !== triggerMessage.id) throw Object.assign(new Error('El lote cambio antes de iniciar; reintentar.'), { code: 'codex_batch_changed' });
   const contextText = buildExotimerContextText(triggerMessage, conversation);
   const processableText = [contextText, buildCombinedProcessableText(pendingInboundMessages),
     cloudFlow?.step ? `Continuacion interna del mismo pedido. Ya se completaron ${cloudFlow.step} pasos; consulta las acciones verificadas y atiende solamente solicitudes restantes. No vuelvas a ejecutar lo resuelto ni conviertas una pregunta en autorizacion.` : '',
@@ -1971,6 +1979,7 @@ async function processInboundMessage({
       })
     : null;
   const previousMessages = await prisma.message.findMany({
+    omit: { mediaData: true },
     where: { conversationId: conversation.id },
     orderBy: { timestamp: "desc" },
     take: 12,
@@ -2011,10 +2020,10 @@ async function processInboundMessage({
           history: previousHistory,
         },
       };
-      mediaAnalysis =
-        contentType === "IMAGE"
-          ? await analyzeImageEvidence(analysisInput)
-          : await analyzeDocumentEvidence(analysisInput);
+      mediaAnalysis = await require('./supportAgentsApi').withConversationEngine(conversation, () =>
+        require('./codexMedia').usesCloud()
+          ? { provider: 'codex_cloud', status: 'PENDING', summary: 'Adjunto recibido; analisis pendiente.', confidence: 0 }
+          : contentType === "IMAGE" ? analyzeImageEvidence(analysisInput) : analyzeDocumentEvidence(analysisInput));
     } catch (error) {
       mediaAnalysis = {
         summary:
