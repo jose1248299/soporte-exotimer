@@ -18,6 +18,8 @@ function createSupportStore() {
         if (operator === 'in') return expected.includes(actual);
         if (operator === 'gte') return actual >= expected;
         if (operator === 'lte') return actual <= expected;
+        if (operator === 'gt') return actual > expected;
+        if (operator === 'lt') return actual < expected;
         if (operator === 'equals') return actual === expected;
         if (operator === 'not') return actual !== expected;
         assert.fail(`Unsupported test filter ${operator}`);

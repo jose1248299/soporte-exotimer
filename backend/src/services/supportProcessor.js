@@ -15,7 +15,7 @@ const { findOrCreateSupportCase, pickCompetitionId } = require("./supportCases")
 const { downloadMedia } = require("./waba");
 const outbox = require("./whatsappOutbox");
 const replyJobs = require("./replyJobs");
-const { normalizeDorsalReferences } = require("../utils/dorsal");
+const { normalizeDorsalReferences, normalizeDorsal } = require("../utils/dorsal");
 const { isVideoFinishEvidence } = require("../utils/videoFinish");
 const { canonicalizeResultInput, compactAction, applyAthleteReviewPolicy, requestedChangeAlreadySatisfied } = require("./athleteReview");
 const { normalizePhone } = require("../utils/phone");
@@ -1399,6 +1399,8 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
 
   const triggerMessage = pendingInboundMessages[pendingInboundMessages.length - 1];
   const cloudFlow = cloudConversation.current();
+  const cloudVideoFinish = require('./supportAgentsApi').provider() === 'codex_cloud' &&
+    require('./supportAgentsApi').enabled();
   if (cloudFlow && cloudFlow.messageId !== triggerMessage.id) throw Object.assign(new Error('El lote cambio antes de iniciar; reintentar.'), { code: 'codex_batch_changed' });
   // Media belongs to the same durable conversation, not a separate webhook-time model call.
   if (!preview) await require('./codexMedia').analyzePending(pendingInboundMessages, {
@@ -1764,7 +1766,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
         if (
           classification.action ===
             "EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION" &&
-          actionResult?.verification?.verified
+          actionResult?.verification?.verified && !cloudVideoFinish
         ) {
           await Promise.all([
             prisma.conversation.update({
@@ -1785,7 +1787,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
         } else if (
           classification.action ===
             "EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION" &&
-          actionResult?.created
+          actionResult?.created && !actionResult?.verification?.verified
         ) {
           await prisma.conversation.update({
             where: { id: conversation.id },
@@ -1837,6 +1839,24 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
   }
   if (cloudFlow) contextActionResult = { ...contextActionResult, flowReceipts: cloudFlow.receipts,
     stepLimitReached: cloudFlow.step >= 3, instruction: 'Responde una sola vez sobre todas las solicitudes del lote. Solo confirma cambios con recibos verificados; explicita pendientes. No afirmes que esta respuesta ya fue entregada.' };
+
+  const vfResolution = require('./videoFinishResolution');
+  const candidateFinding = cloudVideoFinish ? vfResolution.findingInHistory(processableText, history) : null;
+  const videoFinding = candidateFinding &&
+    String(candidateFinding.competitionId) === String(classification.actionInput?.competitionId) &&
+    normalizeDorsal(candidateFinding.dorsal) === normalizeDorsal(classification.actionInput?.dorsal || classification.actionInput?.currentDorsal) &&
+    (!classification.actionInput?.targetField || /^(tiempo|time)$/i.test(classification.actionInput.targetField)) &&
+    [null, undefined, 'EXOTIMER_GET_RESULTS', 'EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION'].includes(classification.action) ? candidateFinding : null;
+  const videoResolution = videoFinding ? await vfResolution.verifyResolution({ classification, finding: videoFinding,
+    resultContext, actionResult, actionError, actionPending }) : null;
+  if (videoResolution) {
+    classification.resolutionAudit = videoResolution;
+    contextActionResult = { ...contextActionResult, videoFinishResolution: videoResolution };
+    if (!videoResolution.verified) {
+      classification.remainingRequests = [...new Set([...(classification.remainingRequests || []), 'Verificar llegada solicitada y publicacion vigente.'])];
+      contextActionError = 'La lectura final no confirma simultaneamente la llegada solicitada y su publicacion. No afirmes que el pedido quedo resuelto.';
+    }
+  }
 
   let reply = await composeReply({
     userType,
@@ -1899,8 +1919,10 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       : /^EXOTIMER_UPDATE_RESULT_/.test(classification.action || "") ||
         (['EXOTIMER_RECOVER_RESULT_BIB_CHIP', 'EXOTIMER_RECOVER_MISSING_RESULT'].includes(classification.action) &&
           actionResult.verification.verified === true && actionResult.verification.publicVerified === true));
-  if ((verifiedMutation && Array.isArray(classification.remainingRequests) && classification.remainingRequests.length === 0) ||
-      requestedChangeAlreadySatisfied(classification, resultContext, actionHistory)) {
+  const resolved = videoFinding ? videoResolution?.verified === true :
+    ((verifiedMutation && Array.isArray(classification.remainingRequests) && classification.remainingRequests.length === 0) ||
+      requestedChangeAlreadySatisfied(classification, resultContext, actionHistory));
+  if (resolved) {
     await prisma.conversation.update({ where: { id: conversationId }, data: { status: "RESOLVED" } });
     if (supportCase) await prisma.supportCase.update({ where: { id: supportCase.id }, data: { status: "RESOLVED" } });
   } else if (supportCase) {

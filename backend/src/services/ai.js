@@ -206,7 +206,7 @@ async function classifyMessage({
   resultContext = null,
 }) {
   const videoFinishFinding = parseVideoFinishFindingMessage(text);
-  if (videoFinishFinding) {
+  if (videoFinishFinding && !(cloudAgents.enabled() && cloudAgents.provider() === 'codex_cloud')) {
     return {
       userType: forcedTimer ? "TIMER" : "ATHLETE",
       confidence: 0.99,
@@ -216,6 +216,7 @@ async function classifyMessage({
       action: "EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION",
       actionInput: videoFinishFinding,
       needsHuman: false,
+      remainingRequests: [],
     };
   }
 
@@ -376,6 +377,7 @@ async function classifyMessage({
       history: require('./codexConversation').historyDelta(history),
       actionHistory,
       resultContext,
+      videoFinishFinding,
     }),
     trustedSystemUser ? buildExotimerAssistantKnowledge() : "",
     forcedTimer ? buildTimerAssistantKnowledge() : "",
@@ -396,6 +398,9 @@ async function classifyMessage({
         "No repitas cambios de dorsal ya confirmados. Continua con el siguiente pendiente. Si nombre figura Sin Asignar y el atleta se identifica en el reclamo de su resultado, corrige sus datos personales con ese nombre sin inventar apellidos.",
         "Una duracion declarada de reloj '1:07' para 10K significa 01:07:00 cuando el contexto indica una hora y siete minutos; NO es una hora de llegada ni 67 segundos. Nunca copies duraciones en approximateTime/evidenceFinishTime.",
         "Si hay una contradiccion de distancia, pregunta solo esa aclaracion, action=null, needsHuman=false; no ejecutes una correccion de tiempo hasta resolverla.",
+        "Video Finish: el formulario es evidencia, no una orden automatica de escritura. Investiga con search_participants y read_result antes de decidir. Si no aparece el dorsal, busca por nombre; no repitas un result_not_found historico ni derives a humano sin investigar. Una coincidencia de nombre con otra distancia/dorsal requiere aclaracion, no sustituir identidad.",
+        "Conserva los campos del videoFinishFinding al proponer una correccion, incluyendo fecha, hora marcada, timestamp de camara y detalle visual. Distingue duracion de hora de llegada; si el formulario, la imagen o la distancia discrepan, pregunta solo el dato que falta. No inventes datos para satisfacer validadores.",
+        "Si read_result confirma que la llegada solicitada ya esta asignada y publicada para el mismo sourceResultId, usa action=null, targetField=tiempo, competitionId, resultId, dorsal y remainingRequests=[]; informa el tiempo vigente sin crear otro raw. Si falta informacion o queda otro pedido, remainingRequests debe enumerarlo y no cierres. No necesitas ejecutar una escritura para resolver un pedido ya satisfecho.",
       ].join("\n") },
       { role: "user", content: prompt },
     ],
@@ -534,6 +539,7 @@ async function composeReply({
             "Responde en espanol, breve, amable y accionable. Usa el historial para continuar el caso sin pedir de nuevo datos ya entregados.",
             "No inventes cambios realizados. Si falta informacion, pidela claramente. Si algo quedo pendiente de confirmacion humana, dilo sin afirmar que ya se cambio.",
             "Sigue classification.remainingRequests: pide solo la aclaracion concreta que quede pendiente. No agregues requisitos de foto, DNI o rostro que no sean necesarios en la decision actual. No repitas un escalamiento antiguo si la lectura actual y la verificacion ya resolvieron el problema.",
+            "Si falta un dato que puede aportar el participante, termina con una pregunta concreta para obtenerlo; no te limites a decir 'queda pendiente confirmar' ni prometas revision de un equipo si no existe una gestion registrada. Para Video Finish con hora ambigua y referencia a un acompanante, puedes pedir su dorsal para contrastar lecturas, sin exigir otra foto por defecto.",
             "No prometas que avisaras automaticamente cuando haya novedades, porque no existe un disparador garantizado de seguimiento. Indica el estado actual y, si queda pendiente, pide que el equipo humano lo revise o que el usuario vuelva a consultar.",
             channel === "WHATSAPP"
               ? "Nunca menciones ExoTimer, Race Line, nombres internos de acciones, endpoints, APIs, bases de datos ni detalles tecnicos de integracion. Para el cliente externo di 'nuestro sistema de resultados', 'la plataforma de resultados' o 'nuestro sistema de inscripciones', segun corresponda."

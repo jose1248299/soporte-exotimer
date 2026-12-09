@@ -32,6 +32,7 @@ app.get("/health", (_req, res) => {
       rollout: process.env.SUPPORT_CODEX_CANARY_PHONE ? 'canary' : 'all',
       conversationMode: require('./services/codexConversation').enabled() ? 'persistent' : 'stateless',
       mediaEngine: 'codex_cloud',
+      videoFinishFlow: 'investigate_verify_close',
     } : {}) });
 });
 

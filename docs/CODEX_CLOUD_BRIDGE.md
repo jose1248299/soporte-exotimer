@@ -139,6 +139,29 @@ El worker ejecuta el CLI desde una carpeta temporal vacia y filtra variables del
 No habilitar shell, herramientas arbitrarias, escrituras directas en tablas de resultados
 ni accesos de Cloud a la API de cronometraje. Conservar los permisos de las acciones.
 
+### Video Finish: investigar y cerrar
+
+Con Codex Cloud, los formularios estructurados no omiten la investigacion. Sus
+campos pasan como evidencia al mismo chat, que consulta identidad, resultado y
+publicacion antes de decidir. La ruta determinista solo se conserva para el motor
+anterior. Un resultado inexistente o una discrepancia requieren investigacion y
+una pregunta concreta, no reutilizar una derivacion humana antigua.
+
+El cierre de un reclamo de llegada requiere `remainingRequests=[]` y una lectura
+nueva del mismo resultado: identidad, dorsal, distancia, fecha, META y tiempo
+oficial entero deben coincidir con la publicacion del mismo `source_result_id` y
+con la llegada solicitada. Los recibos de acciones anteriores no bastan. La
+verificacion queda en `classification.resolutionAudit` del mensaje de respuesta.
+No se repite una escritura cuando la llegada ya esta publicada.
+
+`/health` identifica esta revision con
+`videoFinishFlow=investigate_verify_close`. La prueba operativa
+`backend/src/scripts/evaluateVideoFinishCloud.js --allow-cloud --output=...`
+usa los casos 611/612/613 con lecturas reales y Codex Cloud, pero simula la
+persistencia de soporte y la outbox, y rechaza escrituras en la API de resultados.
+Requiere configuracion de lectura y la sesion dedicada de Codex; no incluir sus
+credenciales ni el informe de datos reales en Git.
+
 ## Autenticacion durable
 
 No copiar la sesion personal activa a varios equipos. Obtener una sesion dedicada con
