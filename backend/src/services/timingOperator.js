@@ -234,12 +234,12 @@ async function runOperator(input, dependencies = {}) {
   const session = createOperatorSession(input, dependencies);
   const confirm = confirmationId(input.text);
   if (confirm) return session.confirm(confirm);
-  if (!config.openai.apiKey && !dependencies.client) return { reply: 'No está disponible el análisis del asistente. No se aplicó ningún cambio.' };
-  const client = dependencies.client || new (require('openai'))({ apiKey: config.openai.apiKey, maxRetries: 0, timeout: 45000 });
+  const cloud = require('./supportAgentsApi');
+  if (!config.openai.apiKey && !dependencies.client && !(cloud.enabled() && !cloud.needsApiKey())) return { reply: 'No está disponible el análisis del asistente. No se aplicó ningún cambio.' };
+  const client = dependencies.client || (config.openai.apiKey ? new (require('openai'))({ apiKey: config.openai.apiKey, maxRetries: 0, timeout: 45000 }) : null);
   const messages = [{ role: 'system', content: SYSTEM },
     ...(input.history || []).slice(-12).map(m => ({ role: m.direction === 'OUTBOUND' ? 'assistant' : 'user', content: m.content || '' })),
     { role: 'user', content: `Competición actual ${session.actor.competitionId}. Solicitud actual:\n${input.text}` }];
-  const cloud = require('./supportAgentsApi');
   if (cloud.enabled() && !dependencies.client) {
     let result;
     try {
@@ -265,7 +265,7 @@ async function runOperator(input, dependencies = {}) {
       });
     } catch (error) { session.reports.push(`No se completo el resto de la solicitud: ${cloud.safeError(error).message}`); }
     return { reply: session.reports.length ? session.reports.join('\n\n') : result?.text || 'No se completo la solicitud.',
-      agentAudit: result ? { provider: 'agents_api', sessionId: result.sessionId, trace: result.trace, usage: result.usage } : undefined };
+      agentAudit: result ? { provider: cloud.provider(), sessionId: result.sessionId, trace: result.trace, usage: result.usage } : undefined };
   }
   let answer = '', stopped = false;
   for (let turn = 0; turn < 12; turn++) {

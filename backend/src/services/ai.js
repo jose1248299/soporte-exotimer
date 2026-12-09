@@ -245,8 +245,8 @@ async function classifyMessage({
   if (forcedTimer && !timerCreationContext && !cloudAgents.enabled()) return heuristicClassify(text, true);
 
   const client = getClient();
-  if (!client && cloudAgents.enabled()) throw cloudAgents.apiError('missing_openai_api_key');
-  if (!client && forcedTimer && timerCreationContext) {
+  if (!client && cloudAgents.enabled() && cloudAgents.needsApiKey()) throw cloudAgents.apiError('missing_openai_api_key');
+  if (!client && !cloudAgents.enabled() && forcedTimer && timerCreationContext) {
     return {
       ...fallbackClassification,
       userType: "TIMER",
@@ -258,7 +258,7 @@ async function classifyMessage({
       needsHuman: false,
     };
   }
-  if (!client) return heuristicClassify(text, forcedTimer);
+  if (!client && !cloudAgents.enabled()) return heuristicClassify(text, forcedTimer);
 
   const prompt = [
     `Clasifica un mensaje entrante por ${channel === "EXOTIMER" ? "el chat interno de ExoTimer" : "WhatsApp"} para Finisher Data, empresa de cronometraje electronico deportivo.`,
@@ -505,8 +505,8 @@ async function composeReply({
   channel = "WHATSAPP",
 }) {
   const client = getClient();
-  if (!client && cloudAgents.enabled()) throw cloudAgents.apiError('missing_openai_api_key');
-  if (!client) return fallbackReply(userType);
+  if (!client && cloudAgents.enabled() && cloudAgents.needsApiKey()) throw cloudAgents.apiError('missing_openai_api_key');
+  if (!client && !cloudAgents.enabled()) return fallbackReply(userType);
 
   const status = actionResult
     ? "La accion solicitada fue ejecutada correctamente."

@@ -8,3 +8,4 @@ dist/
 build/
 frontend/dist/
 .DS_Store
+.codex-cloud-pilot/

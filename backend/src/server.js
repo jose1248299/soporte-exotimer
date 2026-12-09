@@ -27,7 +27,8 @@ app.use(express.json({ limit: "2mb", verify: (req, _res, buffer) => { req.rawBod
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "soporte-exotimer",
-    supportEngine: require('./services/supportAgentsApi').enabled() ? 'agents_api' : 'legacy' });
+    supportEngine: require('./services/supportAgentsApi').enabled() ? require('./services/supportAgentsApi').provider() : 'legacy',
+    ...(process.env.SUPPORT_REASONING_ENGINE === 'codex_cloud' ? { rollout: process.env.SUPPORT_CODEX_CANARY_PHONE ? 'canary' : 'all' } : {}) });
 });
 
 app.get("/health/db", async (_req, res) => {
@@ -58,9 +59,19 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Error interno" });
 });
 
-app.listen(config.port, () => {
+async function start() {
+  if (require('./services/supportCodexCloud').enabled()) {
+    const probe = await require('./services/supportCodexCloud').runAgent({ instructions: 'Connectivity check. Return READY.', input: 'READY', timeoutMs: 90000 });
+    if (probe.text.trim() !== 'READY') throw Object.assign(Error('Cloud probe failed'), { code: 'codex_probe_failed' });
+  }
+  app.listen(config.port, () => {
   console.log(`Soporte Exotimer escuchando en puerto ${config.port}`);
-  console.log('Motor de soporte activo:', require('./services/supportAgentsApi').enabled() ? 'agents_api' : 'legacy');
-  if (process.env.DATABASE_URL?.trim()) require("./services/replyJobs").startReplyWorker();
+  console.log('Motor de soporte activo:', require('./services/supportAgentsApi').enabled() ? require('./services/supportAgentsApi').provider() : 'legacy');
+  if (process.env.DATABASE_URL?.trim() && process.env.SUPPORT_REPLY_WORKER_ENABLED !== 'false') require("./services/replyJobs").startReplyWorker();
   if (process.env.DATABASE_URL?.trim()) require("./services/slackCorrections").startSlackCorrectionWorker();
+  });
+}
+start().catch(error => {
+  console.error('Support startup failed:', require('./services/supportAgentsApi').safeError(error));
+  prisma.$disconnect().finally(() => { process.exitCode = 1; });
 });

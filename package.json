@@ -9,6 +9,7 @@
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
     "start": "node backend/src/server.js",
+    "start:codex-worker": "node backend/src/codexWorker.js",
     "prisma:generate": "prisma generate --schema backend/prisma/schema.prisma",
     "prisma:migrate": "prisma migrate dev --schema backend/prisma/schema.prisma",
     "prisma:deploy": "prisma migrate deploy --schema backend/prisma/schema.prisma",
@@ -16,6 +17,7 @@
     "prisma:studio": "prisma studio --schema backend/prisma/schema.prisma"
   },
   "dependencies": {
+    "@openai/codex": "0.175.0",
     "@prisma/client": "^6.9.0",
     "axios": "^1.9.0",
     "cors": "^2.8.5",

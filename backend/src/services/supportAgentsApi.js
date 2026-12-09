@@ -3,7 +3,18 @@ const { randomUUID } = require('node:crypto');
 const config = require('../config');
 
 const evaluation = new AsyncLocalStorage();
-const enabled = () => process.env.SUPPORT_REASONING_ENGINE === 'agents_api';
+const conversationEngine = new AsyncLocalStorage();
+const engine = () => conversationEngine.getStore() || process.env.SUPPORT_REASONING_ENGINE;
+const provider = () => engine() === 'codex_cloud' ? 'codex_cloud' : 'agents_api';
+const enabled = () => ['agents_api', 'codex_cloud'].includes(engine());
+const needsApiKey = () => provider() !== 'codex_cloud';
+function withConversationEngine(conversation, work) {
+  const canary = process.env.SUPPORT_CODEX_CANARY_PHONE?.replace(/\D/g, '');
+  const selected = process.env.SUPPORT_REASONING_ENGINE === 'codex_cloud' && canary &&
+    (conversation?.channel !== 'WHATSAPP' || String(conversation?.phone || '').replace(/\D/g, '') !== canary)
+    ? 'legacy' : process.env.SUPPORT_REASONING_ENGINE;
+  return conversationEngine.run(selected || 'legacy', work);
+}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function stageTimeout(name, fallback) {
   const value = Number(process.env[name]);
@@ -57,7 +68,12 @@ function createTransport({ apiKey = config.openai.apiKey, fetchImpl = fetch, wai
   };
 }
 
-async function runAgent({ instructions, input, tools = [], handleTool, schema,
+async function runAgent(options) {
+  if (provider() === 'codex_cloud') return require('./supportCodexCloud').runAgent(options);
+  return runApiAgent(options);
+}
+
+async function runApiAgent({ instructions, input, tools = [], handleTool, schema,
   transport = createTransport(), model = process.env.SUPPORT_AGENTS_MODEL || 'gpt-6-astra',
   timeoutMs = stageTimeout('SUPPORT_AGENTS_TIMEOUT_MS', 300000), reasoningEffort = 'medium',
   maxCalls = 12, wait = sleep, onSession } = {}) {
@@ -202,10 +218,10 @@ async function classify({ request, context, schema }) {
     (['read_result', 'read_inscription'].includes(tool) && output?.competitionId === selectedCompetition) ||
     (tool === 'search_participants' && [...(output?.results || []), ...(output?.inscriptions || [])].some(row => row.competitionId === selectedCompetition)));
   if (failedCompetitions.has(selectedCompetition) && !verifiedCompetition) {
-    throw Object.assign(apiError('agent_unverified_competition'), { agentAudit: { provider: 'agents_api',
+    throw Object.assign(apiError('agent_unverified_competition'), { agentAudit: { provider: provider(),
       sessionId: result.sessionId, trace: result.trace, rejectedCompetitionId: selectedCompetition } });
   }
-  return { decision, audit: { provider: 'agents_api', sessionId: result.sessionId, turnId: result.turnId,
+  return { decision, audit: { provider: provider(), sessionId: result.sessionId, turnId: result.turnId,
     trace: result.trace, observations, elapsedMs: result.elapsedMs, usage: result.usage } };
 }
 
@@ -216,8 +232,8 @@ async function compose(request) {
   input: request.messages[1].content, reasoningEffort: 'low', timeoutMs: stageTimeout('SUPPORT_AGENTS_REPLY_TIMEOUT_MS', 90000),
   ...(override?.transport ? { transport: override.transport } : {}) });
   return { choices: [{ message: { content: result.text } }], agentAudit: {
-    provider: 'agents_api', sessionId: result.sessionId, elapsedMs: result.elapsedMs, usage: result.usage } };
+    provider: provider(), sessionId: result.sessionId, elapsedMs: result.elapsedMs, usage: result.usage } };
 }
 
-module.exports = { enabled, safeError, apiError, createTransport, runAgent, cleanupSession, classify, compose,
+module.exports = { enabled, provider, needsApiKey, withConversationEngine, safeError, apiError, createTransport, runAgent, cleanupSession, classify, compose,
   withEvaluationTools: (tools, work) => evaluation.run(tools, work), investigatorRules };

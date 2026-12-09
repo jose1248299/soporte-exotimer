@@ -282,6 +282,15 @@ model SlackCorrectionCursor {
   nextSendAt    DateTime @default(now())
 }
 
+// Only encrypted Codex managed-auth data. The encryption key lives outside PostgreSQL.
+model CodexCloudCredential {
+  id         String   @id
+  ciphertext String
+  leaseOwner String?
+  leaseUntil DateTime?
+  updatedAt  DateTime @updatedAt
+}
+
 model SlackCorrectionObservedReply {
   messageId Int @id
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)

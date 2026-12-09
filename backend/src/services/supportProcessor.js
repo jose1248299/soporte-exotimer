@@ -1352,6 +1352,7 @@ async function processConversationReply(conversationId, { replay = false, previe
 async function runConversationReply(conversationId, options) {
   const { enabled, openAuthorization, withOperatorAuthorization } = require('./timingOperatorContext');
   const conversation = await prisma.conversation.findUnique({ where: { id: conversationId } });
+  return require('./supportAgentsApi').withConversationEngine(conversation, async () => {
   if (conversation?.channel !== 'EXOTIMER') return runConversationReplyWithContext(conversationId, options);
   const message = await prisma.message.findFirst({ where: { conversationId, direction: 'INBOUND' }, orderBy: { id: 'desc' } });
   const payload = message?.rawPayload || {};
@@ -1361,6 +1362,7 @@ async function runConversationReply(conversationId, options) {
     userId: payload.userId, secret: config.security.exotimerApiKey }); }
   catch { actor = { expiresAt: 0 }; } // Fail in the operator reply, never fall back to the service account or endlessly retry the queue.
   return withOperatorAuthorization(actor, () => runConversationReplyWithContext(conversationId, options));
+  });
 }
 
 async function runConversationReplyWithContext(conversationId, { replay, preview, sendReply }) {
@@ -1456,7 +1458,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       !/INSCRIPTION|PAYMENT/.test(classification.action || "")) {
     try {
       resultContext = await loadAthleteResultContext(athleteInput);
-      if (!isVideoFinishEvidence(athleteInput) && classification.agentAudit?.provider !== 'agents_api') {
+      if (!isVideoFinishEvidence(athleteInput) && !['agents_api', 'codex_cloud'].includes(classification.agentAudit?.provider)) {
         const reviewed = await classifyMessage({ text: processableText, forcedTimer: false,
           previousClassification: classification, previousUserType: userType, conversationStatus: conversation.status,
           history, channel: conversation.channel, actionHistory, resultContext });
