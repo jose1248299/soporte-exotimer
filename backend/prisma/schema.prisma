@@ -106,6 +106,7 @@ model Conversation {
   actions  SupportAction[]
   cases    SupportCase[]
   replyJob ConversationReplyJob?
+  codexSession CodexConversationSession?
 
   @@unique([channel, phone])
   @@unique([channel, whatsappUserId])
@@ -289,6 +290,32 @@ model CodexCloudCredential {
   leaseOwner String?
   leaseUntil DateTime?
   updatedAt  DateTime @updatedAt
+}
+
+model CodexConversationSession {
+  conversationId Int @id
+  sessionId String? @unique
+  environmentId String
+  leaseOwner String?
+  leaseUntil DateTime?
+  blockedReason String?
+  lastMessageId Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  turns CodexConversationTurn[]
+}
+
+model CodexConversationTurn {
+  conversationId Int
+  messageId Int
+  stage String
+  status String @default("RUNNING")
+  output Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  session CodexConversationSession @relation(fields: [conversationId], references: [conversationId], onDelete: Cascade)
+  @@id([conversationId, messageId, stage])
 }
 
 model SlackCorrectionObservedReply {

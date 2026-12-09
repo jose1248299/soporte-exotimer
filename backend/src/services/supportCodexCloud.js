@@ -66,7 +66,7 @@ function cliArguments({ environmentId, sessionId }) {
     '--json', '--ignore-user-config', '--skip-git-repo-check', ...(sessionId ? [sessionId] : []), '-'];
 }
 
-async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHome, signal }) {
+async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHome, signal, onSession }) {
   if (signal?.aborted) throw fail('codex_auth_lease_lost');
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'support-cloud-'));
   try {
@@ -78,6 +78,7 @@ async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHo
       });
       let buffer = '', bytes = 0, threadId, finalText, completed = false, usage, failure, stderrHint = '';
       let killTimer;
+      let sessionCheckpoint = Promise.resolve();
       const stop = code => {
         if (failure) return;
         failure = fail(code);
@@ -96,7 +97,11 @@ async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHo
         if (!line.trim()) return;
         let value;
         try { value = JSON.parse(line); } catch { stop('codex_invalid_event'); return; }
-        if (value.type === 'thread.started') threadId = value.thread_id;
+        if (value.type === 'thread.started') {
+          threadId = value.thread_id;
+          if (!/^[a-f0-9-]{36}$/i.test(threadId || '') || (sessionId && threadId !== sessionId)) { stop('codex_session_mismatch'); return; }
+          sessionCheckpoint = sessionCheckpoint.then(() => onSession?.(threadId)).catch(() => stop('codex_session_checkpoint_failed'));
+        }
         if (value.type === 'item.completed' && value.item?.type === 'agent_message') finalText = value.item.text;
         if (value.type === 'turn.completed') { completed = true; usage = value.usage; }
         if (['turn.failed', 'error'].includes(value.type)) stop('codex_turn_failed');
@@ -118,10 +123,11 @@ async function executeTurn({ prompt, environmentId, sessionId, timeoutMs, authHo
       });
       child.stdin.on('error', () => stop('codex_stdin_failed'));
       child.on('error', () => { clearTimeout(timer); clearTimeout(killTimer); signal?.removeEventListener('abort', abort); reject(fail('codex_process_failed')); });
-      child.on('close', code => {
+      child.on('close', async code => {
         clearTimeout(timer); clearTimeout(killTimer);
         signal?.removeEventListener('abort', abort);
         if (buffer.trim()) event(buffer);
+        await sessionCheckpoint;
         if (failure) return reject(failure);
         if (code !== 0 || !completed || !finalText || !/^[a-f0-9-]{36}$/i.test(threadId || '')) {
           return reject(Object.assign(fail(stderrHint || 'codex_incomplete_turn'), { diagnostic: {
@@ -147,7 +153,7 @@ async function runAgent(options = {}) {
     await validateConfiguration();
     if (process.env.SUPPORT_CODEX_VAULT_KEY) {
       return await require('./codexCredentialVault').withCredential(({ home, signal, checkpoint, assertActive }) => runSession({
-        ...options, assertActive,
+        ...options, assertActive: () => { assertActive(); options.assertActive?.(); },
         turn: async args => {
           try { return await executeTurn({ ...args, authHome: home, signal }); }
           finally { await checkpoint(); }
@@ -159,11 +165,11 @@ async function runAgent(options = {}) {
 }
 
 async function runSession({ instructions, input, tools = [], handleTool, schema, maxCalls = 12,
-  timeoutMs = 300000, onSession, turn = executeTurn,
+  timeoutMs = 300000, onSession, sessionId, turn = executeTurn,
   environmentId = process.env.SUPPORT_CODEX_ENV_ID, assertActive = () => {} } = {}) {
   const started = Date.now(), trace = [], seen = new Set(), usages = [];
   tools = [...tools, elapsedTool];
-  let sessionId, count = 0, formatRetries = 0;
+  let count = 0, formatRetries = 0;
   let prompt = `${protocol}\n${JSON.stringify({ instructions, input, backendTools: tools, finalSchema: schema || null })}\nTransport rule: when requesting a backend tool, finalText MUST be null. Otherwise return the requested answer inside finalText, with toolCalls [].`;
   try {
     for (let round = 0; round <= maxCalls + 2; round++) {
@@ -171,7 +177,7 @@ async function runSession({ instructions, input, tools = [], handleTool, schema,
       const remaining = timeoutMs - (Date.now() - started);
       if (remaining <= 0) throw fail('codex_deadline_exceeded');
       if (Buffer.byteLength(prompt) > 512000) throw fail('codex_input_limit');
-      const result = await turn({ prompt, environmentId, sessionId, timeoutMs: remaining });
+      const result = await turn({ prompt, environmentId, sessionId, timeoutMs: remaining, onSession });
       assertActive();
       if (sessionId && result.sessionId !== sessionId) throw fail('codex_session_mismatch');
       if (!sessionId) { sessionId = result.sessionId; await onSession?.(sessionId); }

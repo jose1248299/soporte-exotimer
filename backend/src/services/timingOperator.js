@@ -238,7 +238,7 @@ async function runOperator(input, dependencies = {}) {
   if (!config.openai.apiKey && !dependencies.client && !(cloud.enabled() && !cloud.needsApiKey())) return { reply: 'No está disponible el análisis del asistente. No se aplicó ningún cambio.' };
   const client = dependencies.client || (config.openai.apiKey ? new (require('openai'))({ apiKey: config.openai.apiKey, maxRetries: 0, timeout: 45000 }) : null);
   const messages = [{ role: 'system', content: SYSTEM },
-    ...(input.history || []).slice(-12).map(m => ({ role: m.direction === 'OUTBOUND' ? 'assistant' : 'user', content: m.content || '' })),
+    ...require('./codexConversation').historyDelta((input.history || []).slice(-12)).map(m => ({ role: m.direction === 'OUTBOUND' ? 'assistant' : 'user', content: m.content || '' })),
     { role: 'user', content: `Competición actual ${session.actor.competitionId}. Solicitud actual:\n${input.text}` }];
   if (cloud.enabled() && !dependencies.client) {
     let result;
@@ -251,6 +251,7 @@ async function runOperator(input, dependencies = {}) {
             ...(t.function.name === 'change' ? { changes: { type: 'string' } } : {}) },
         } })),
         handleTool: async (name, args) => {
+          await require('./codexConversation').current()?.assertLease();
           requireOperator();
           if (name === 'clarify') { const question = String(args.question || '').slice(0, 1500); session.reports.push(`Pendiente: ${question}`); return { clarification: question }; }
           if (name === 'inspect') return session.inspect(args);
@@ -305,6 +306,7 @@ async function runOperatorReply({ conversation, triggerMessage, pendingInboundMe
   try { result = await runOperator({ conversationId: conversation.id, messageId: triggerMessage.id, text, history }); }
   catch (error) { result = { reply: safeError(error) }; }
   if (sendReply) await prisma.$transaction(async tx => {
+    await require('./codexConversation').current()?.assertLease();
     await tx.message.create({ data: { conversationId: conversation.id, competitionId: triggerMessage.competitionId,
       direction: 'OUTBOUND', phone: conversation.phone, content: result.reply, timestamp: new Date(), aiMetadata: { operator: true, ...(result.agentAudit ? { agentAudit: result.agentAudit } : {}) } } });
     if (!replay) for (const message of pendingInboundMessages) {
@@ -313,6 +315,7 @@ async function runOperatorReply({ conversation, triggerMessage, pendingInboundMe
         aiMetadata: { ...(message.aiMetadata || {}), debounceProcessedAt: new Date().toISOString(), debounceBatchLastMessageId: triggerMessage.id } } });
     }
   });
+  if (sendReply) await require('./codexConversation').checkpointMessages(triggerMessage.id);
   return { conversationId: conversation.id, reply: result.reply, operator: true };
 }
 

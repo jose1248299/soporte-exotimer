@@ -34,6 +34,48 @@ API cero. Tampoco convierte cuotas ChatGPT en capacidad ilimitada o entrega gara
 
 ## Configuracion del worker
 
+### Continuidad por conversacion
+
+La evolucion del 9 de diciembre agrega `SUPPORT_CODEX_PERSISTENT_THREADS=true`.
+Requiere la migracion `20261209160000_codex_conversation_sessions`; con la variable
+omitida o false conserva el comportamiento anterior. `/health` informa
+`conversationMode=persistent` o `stateless` para comprobar la activacion real.
+
+`CodexConversationSession` asocia el ID de Conversation con un solo chat Cloud,
+su entorno, el ultimo mensaje incorporado y un lease. Clasificacion, consultas,
+recibos verificados y redaccion continuan ese chat; mensajes posteriores lo reanudan
+incluso tras un reinicio del backend. No se comparte un chat entre remitentes.
+Exotimer conserva su agrupacion existente por usuario/competicion.
+
+El backend sigue ejecutando acciones con sus permisos y comprobaciones vigentes.
+Puede continuar hasta cuatro acciones verificadas del mismo lote y despues generar
+una sola respuesta, indicando pendientes. No convierte consultas ni confirmaciones
+pendientes en autorizacion. El operador interno conserva sus propias confirmaciones.
+Los mensajes recientes viajan incrementalmente; `read_conversation_history` permite
+leer paginas anteriores solo de la conversacion actual. El estado fresco prevalece
+sobre recuerdos, especialmente si cambian participante, dorsal o competicion.
+
+`CodexConversationTurn` conserva cada etapa por conversacion/mensaje/paso, su salida
+y observaciones de investigacion. Una etapa completada se reutiliza sin otra llamada
+Cloud. La auditoria de acciones evita repetir escrituras y la outbox evita reenviar
+respuestas ya guardadas. SENT sigue sin equivaler a DELIVERED o READ.
+
+El lease abarca investigacion, operaciones y commit de respuesta. Una operacion
+incierta o una etapa interrumpida queda bloqueada para conciliacion, no se crea un
+chat nuevo ni se reintenta una mutacion a ciegas. Para recuperar un bloqueo, primero
+inspeccionar el chat guardado, las acciones, el estado publicado y la outbox;
+restaurar solo etapas verificadas. No borrar marcadores RUNNING/BLOCKED sin esa
+conciliacion. Desactivar la variable es un rollback de codigo, no una reconciliacion
+de operaciones inciertas: no reprocesar esos trabajos automaticamente con otro motor.
+
+Pruebas: `npm test` cubre continuidad, aislamiento, leases, caches y dos correcciones
+con una sola respuesta. `evaluatePersistentCodex.js --allow-cloud --fixtures=RUTA`
+usa cinco casos historicos anonimizados, lecturas congeladas y recibos simulados;
+no modifica resultados ni envia WhatsApp. Requiere autenticacion dedicada y entorno
+aislado. El informe se guarda fuera de Git en `.codex-cloud-pilot/`.
+El mismo chat usa varios turnos internos; no elimina cuotas ni garantiza razonamiento
+identico al de un operador humano. Imagenes/PDF siguen usando OpenAI API.
+
 Comando: `npm run start:codex-worker`.
 
 | Variable | Valor / requisito |

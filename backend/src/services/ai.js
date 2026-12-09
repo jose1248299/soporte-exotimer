@@ -373,7 +373,7 @@ async function classifyMessage({
       previousUserType,
       conversationStatus,
       previousClassification,
-      history,
+      history: require('./codexConversation').historyDelta(history),
       actionHistory,
       resultContext,
     }),
@@ -567,7 +567,7 @@ async function composeReply({
         content: JSON.stringify({
           userType,
           incomingMessage: text,
-          history,
+          history: require('./codexConversation').historyDelta(history),
           classification,
           actionStatus: status,
           actionResult,

@@ -26,6 +26,9 @@ CLOSE_WITHOUT_REPLY, NEEDS_HUMAN. Domain operations only CREATE_RESULT, ASSIGN_E
 EDIT_TIME, EDIT_PARTICIPANT, CREATE_RAW. Empty operations if no domain change is required.
 If a confirmation was already read and there is no later request, choose CLOSE_WITHOUT_REPLY,
 not CONFIRM_PUBLISHED. Use CONFIRM_PUBLISHED only when the participant still needs that reply.
+closeCase means the request is eligible for closure after its reply is durably queued, not that
+WhatsApp delivery already happened. Set it true only if fresh evidence resolves every request
+(including CONFIRM_PUBLISHED with no remaining issues); proposed writes or missing data keep it false.
 Return precisely this JSON shape (null for inapplicable fields):
 {"caseKey":"...","competitionId":0,"bib":"...","decision":"...","needsHuman":false,
 "closeCase":false,"operations":[],"officialTimeMs":null,"existingRawId":null,

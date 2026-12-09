@@ -28,7 +28,10 @@ app.use(express.json({ limit: "2mb", verify: (req, _res, buffer) => { req.rawBod
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "soporte-exotimer",
     supportEngine: require('./services/supportAgentsApi').enabled() ? require('./services/supportAgentsApi').provider() : 'legacy',
-    ...(process.env.SUPPORT_REASONING_ENGINE === 'codex_cloud' ? { rollout: process.env.SUPPORT_CODEX_CANARY_PHONE ? 'canary' : 'all' } : {}) });
+    ...(process.env.SUPPORT_REASONING_ENGINE === 'codex_cloud' ? {
+      rollout: process.env.SUPPORT_CODEX_CANARY_PHONE ? 'canary' : 'all',
+      conversationMode: require('./services/codexConversation').enabled() ? 'persistent' : 'stateless',
+    } : {}) });
 });
 
 app.get("/health/db", async (_req, res) => {

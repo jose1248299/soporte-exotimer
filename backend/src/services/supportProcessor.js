@@ -151,9 +151,13 @@ function normalizeExotimerUserType(userRole) {
 
 function compactMessage(message) {
   return {
+    id: message.id,
     direction: message.direction,
     content: message.content,
     contentType: message.contentType,
+    competitionId: message.competitionId,
+    supportCaseId: message.supportCaseId,
+    deliveryStatus: message.deliveryStatus,
     mediaAnalysis: message.mediaAnalysis,
     timestamp: message.timestamp,
   };
@@ -1386,6 +1390,12 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
     : await findPendingInboundMessages(conversation.id)).filter(message => !startListAccess.isStartListMessage(message));
   if (!pendingInboundMessages.length) return null;
 
+  const cloudConversation = require('./codexConversation');
+  if (!preview && cloudConversation.enabled() && require('./supportAgentsApi').provider() === 'codex_cloud' && !cloudConversation.current()) {
+    return cloudConversation.withConversation({ conversationId, messageId: pendingInboundMessages[pendingInboundMessages.length - 1].id },
+      () => runConversationReplyWithContext(conversationId, { replay, preview, sendReply }));
+  }
+
   const recentMessages = await prisma.message.findMany({
     where: { conversationId: conversation.id },
     orderBy: { timestamp: "desc" },
@@ -1396,8 +1406,12 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
   })).reverse().map(compactAction);
   const history = recentMessages.filter(message => !startListAccess.isStartListMessage(message)).reverse().map(compactMessage);
   const triggerMessage = pendingInboundMessages[pendingInboundMessages.length - 1];
+  const cloudFlow = cloudConversation.current();
+  if (cloudFlow && cloudFlow.messageId !== triggerMessage.id) throw Object.assign(new Error('El lote cambio antes de iniciar; reintentar.'), { code: 'codex_batch_changed' });
   const contextText = buildExotimerContextText(triggerMessage, conversation);
-  const processableText = [contextText, buildCombinedProcessableText(pendingInboundMessages)].filter(Boolean).join("\n\n");
+  const processableText = [contextText, buildCombinedProcessableText(pendingInboundMessages),
+    cloudFlow?.step ? `Continuacion interna del mismo pedido. Ya se completaron ${cloudFlow.step} pasos; consulta las acciones verificadas y atiende solamente solicitudes restantes. No vuelvas a ejecutar lo resuelto ni conviertas una pregunta en autorizacion.` : '',
+  ].filter(Boolean).join("\n\n");
   if (require('./timingOperatorContext').currentOperator()) {
     if (preview) return { conversationId, preview: true, operator: true };
     return require('./timingOperator').runOperatorReply({ conversation, triggerMessage,
@@ -1600,6 +1614,10 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       classification.actionInput || {}
     );
     const duplicateAction =
+      cloudFlow ? await prisma.supportAction.findFirst({ where: {
+        conversationId: conversation.id, messageId: triggerMessage.id, name: classification.action,
+        input: { path: ['_idempotencyKey'], equals: idempotencyKey },
+      }, orderBy: { id: 'asc' } }) :
       IDEMPOTENT_ACTIONS.has(classification.action) &&
       classification.actionInput?.forceRetry !== true && !replay
         ? await prisma.supportAction.findFirst({
@@ -1667,7 +1685,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
           error: `Accion equivalente reutilizada desde actionId ${duplicateAction.id}.`,
         },
       });
-    } else if (duplicateAction?.status === "FAILED") {
+    } else if (duplicateAction && (cloudFlow || duplicateAction.status === "FAILED")) {
       actionError =
         duplicateAction.error ||
         "La misma accion fallo recientemente y no se reintento automaticamente.";
@@ -1708,6 +1726,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       });
     } else {
       try {
+        await cloudFlow?.assertLease();
         if (classification.action === "EXOTIMER_SEND_INSCRIPTION_CONFIRMATION_WHATSAPP" && isWhatsapp) {
           actionInput.whatsappTo = whatsappConversationRecipient(conversation);
         }
@@ -1801,6 +1820,16 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
     }
   }
 
+  if (cloudFlow && classification.action) cloudFlow.receipts.push({ action: classification.action,
+    actionResult, actionError, actionPending, supportCaseId: supportCase?.id });
+  if (cloudConversation.canContinue({ classification, actionResult, actionError, actionPending,
+    key: classification.action ? actionIdempotencyKey(classification.action, classification.actionInput) : null })) {
+    cloudFlow.step++;
+    return runConversationReplyWithContext(conversationId, { replay, preview, sendReply });
+  }
+  if (cloudFlow) contextActionResult = { ...contextActionResult, flowReceipts: cloudFlow.receipts,
+    stepLimitReached: cloudFlow.step >= 3, instruction: 'Responde una sola vez sobre todas las solicitudes del lote. Solo confirma cambios con recibos verificados; explicita pendientes. No afirmes que esta respuesta ya fue entregada.' };
+
   let reply = await composeReply({
     userType,
     text: processableText,
@@ -1822,6 +1851,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
 
   let outbound = null;
   if (sendReply) await prisma.$transaction(async tx => {
+    await cloudFlow?.assertLease();
     outbound = await tx.message.create({
       data: {
         conversationId: conversation.id,
@@ -1853,6 +1883,7 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
     // Transport retries use this saved response, never repeat the ExoTimer action.
     await outbox.deliver(outbound.id).catch(() => console.error("Respuesta guardada pendiente de entrega.", { messageId: outbound.id }));
   }
+  if (cloudFlow && outbound) await cloudConversation.checkpointMessages(triggerMessage.id);
 
   const verifiedMutation = !actionError && !actionPending && actionResult?.verification &&
     (classification.action === "EXOTIMER_APPLY_RESULT_TIME_EVIDENCE_CORRECTION"

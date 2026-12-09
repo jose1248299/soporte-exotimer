@@ -56,7 +56,7 @@ function inscriptionSummary(x) {
 }
 
 function createReadTools(context = {}, { api = apiRequest } = {}) {
-  const source = norm(JSON.stringify({ text: context.text, history: context.history, previousClassification: context.previousClassification }));
+  let source = norm(JSON.stringify({ text: context.text, history: context.history, previousClassification: context.previousClassification }));
   const operator = context.trustedSystemUser || context.forcedTimer;
   const discovered = { results: new Set(), registrations: new Set() };
   const previous = context.previousClassification?.actionInput || {};
@@ -121,6 +121,6 @@ function createReadTools(context = {}, { api = apiRequest } = {}) {
       basesUrl: full.bases_url || null, events: (full.events || []).map(e => ({ id: e.id, name: e.name,
         categories: categories(e).map(cat => ({ id: cat.id, name: cat.name, gender: cat.gender_rule, enabled: cat.enabled })) })) };
   }
-  return { tools, handleTool };
+  return { tools, handleTool, addHistory: messages => { source += ' ' + norm(JSON.stringify(messages)); } };
 }
 module.exports = { createReadTools, tools, schemas, allPages, resultSummary, inscriptionSummary, norm, categories };
