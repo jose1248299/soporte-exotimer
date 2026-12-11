@@ -33,6 +33,7 @@ app.get("/health", (_req, res) => {
       conversationMode: require('./services/codexConversation').enabled() ? 'persistent' : 'stateless',
       mediaEngine: 'codex_cloud',
       videoFinishFlow: 'investigate_verify_close',
+      claimClosureFlow: 'pending_requests_guard',
     } : {}) });
 });
 

@@ -1116,6 +1116,18 @@ async function inspectAthleteResultPreflight({
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const claimsIncorrectTime = /modificar.{0,40}tiempo|tiempo.{0,40}(incorrect|error|difer|menor)|corregir.{0,30}tiempo/.test(claimText) ||
     Boolean(input.gpsElapsedTime || input.evidenceElapsedTime || normalizeDuration(input.requestedValue));
+  const declaredName = String(input.athleteName || input.participantName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/\s+/).filter(t => t.length > 2);
+  const resultName = String(`${summary.athleteName || ''} ${summary.athleteLastname || ''}`).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/\s+/);
+  const identityMismatch = declaredName.length > 0 && new Set(declaredName.filter(t => resultName.includes(t))).size < 2;
+  const otherClaim = /dorsal de otra|chip de otra|atribuci|titular|quien corrio|a quien corresponde|(?:modificar|corregir|cambiar).{0,25}(?:nombre|apellido|categoria|genero|distancia)/.test(claimText) ||
+    /nombre|apellido|categoria|genero|distancia|datos personales/.test(String(input.targetField || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
+  // Publication proves a result exists, not that its ownership or other requested changes are correct.
+  if (classification.remainingRequests?.length || identityMismatch || otherClaim ||
+      (classification.needsHuman && Array.isArray(classification.remainingRequests))) {
+    return { classification: { ...classification, actionInput: enrichedInput },
+      audit: { ...enrichedAudit, response: { ...enrichedAudit.response, decision: 'REQUEST_STILL_PENDING' } },
+      resolution: null, promoted: false };
+  }
   // A published time answers "missing result", not "this time is wrong".
   if (resultHasPublishedTime(detail) && claimsIncorrectTime) {
     return { classification: { ...classification, action: null, needsHuman: false, actionInput: enrichedInput },
@@ -1230,7 +1242,7 @@ async function persistResultPreflight({
   }
 
   const resolution = preflight.resolution;
-  if (!resolution) return;
+  if (!resolution || preflight.classification.remainingRequests?.length) return;
   const hasPendingDorsalChange = Boolean(resolution.pendingDorsalChange);
   const requestedDorsal = resolution.requestedDorsal;
   const actualDorsal = resolution.result?.dorsal;
@@ -1919,14 +1931,19 @@ async function runConversationReplyWithContext(conversationId, { replay, preview
       : /^EXOTIMER_UPDATE_RESULT_/.test(classification.action || "") ||
         (['EXOTIMER_RECOVER_RESULT_BIB_CHIP', 'EXOTIMER_RECOVER_MISSING_RESULT'].includes(classification.action) &&
           actionResult.verification.verified === true && actionResult.verification.publicVerified === true));
-  const resolved = videoFinding ? videoResolution?.verified === true :
+  const mayClose = !actionError && !actionPending && !classification.needsHuman && !classification.remainingRequests?.length;
+  const resolved = mayClose && (videoFinding ? videoResolution?.verified === true :
     ((verifiedMutation && Array.isArray(classification.remainingRequests) && classification.remainingRequests.length === 0) ||
-      requestedChangeAlreadySatisfied(classification, resultContext, actionHistory));
+      requestedChangeAlreadySatisfied(classification, resultContext, actionHistory)));
   if (resolved) {
     await prisma.conversation.update({ where: { id: conversationId }, data: { status: "RESOLVED" } });
     if (supportCase) await prisma.supportCase.update({ where: { id: supportCase.id }, data: { status: "RESOLVED" } });
   } else if (supportCase) {
     const current = await prisma.conversation.findUnique({ where: { id: conversationId }, select: { status: true } });
+    if (current.status === 'RESOLVED' && !mayClose) {
+      current.status = classification.needsHuman ? 'WAITING_HUMAN' : 'OPEN';
+      await prisma.conversation.update({ where: { id: conversationId }, data: { status: current.status } });
+    }
     await prisma.supportCase.update({ where: { id: supportCase.id }, data: {
       status: current.status === "WAITING_HUMAN" ? "WAITING_HUMAN" : current.status === "RESOLVED" ? "RESOLVED" : !classification.action || classification.remainingRequests?.length ? "WAITING_CLARIFICATION" : "OPEN",
     } });

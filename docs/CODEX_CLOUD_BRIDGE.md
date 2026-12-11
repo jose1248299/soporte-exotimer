@@ -139,6 +139,25 @@ El worker ejecuta el CLI desde una carpeta temporal vacia y filtra variables del
 No habilitar shell, herramientas arbitrarias, escrituras directas en tablas de resultados
 ni accesos de Cloud a la API de cronometraje. Conservar los permisos de las acciones.
 
+### Formularios contradictorios y cierre parcial
+
+Los formularios y aclaraciones de un remitente se interpretan en su mismo chat.
+Intercambiar nombres en un formulario no prueba la existencia de otro reclamante.
+El agente aclara quien corrio y el nombre solicitado, aprovecha respuestas previas
+y contrasta evidencia/resultado antes de proponer un cambio permitido.
+
+La comprobacion previa de resultados no resuelve solicitudes de atribucion,
+datos personales u otros pendientes por el mero hecho de encontrar un tiempo.
+El cierre final tampoco conserva un estado RESOLVED si hay solicitudes pendientes,
+error, confirmacion pendiente o revision humana. Esto evita crear casos sucesivos
+para el mismo seguimiento por un cierre anticipado.
+
+`/health` expone `claimClosureFlow=pending_requests_guard`. La evaluacion
+`evaluateClaimIdentityCloud.js --allow-cloud --output=RUTA` repite mensajes reales
+del caso 11453 con Codex Cloud y consultas de solo lectura. Usa almacenamiento de
+soporte y outbox simulados; cualquier cambio de identidad y su recibo de verificacion
+son simulados. No acredita una correccion real ni envia WhatsApp al participante.
+
 ### Video Finish: investigar y cerrar
 
 Con Codex Cloud, los formularios estructurados no omiten la investigacion. Sus
